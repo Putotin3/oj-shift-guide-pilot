@@ -25,6 +25,8 @@ services:
         value: "0"
       - key: SUPABASE_DB_URL
         sync: false
+      - key: SUPABASE_DB_CA
+        sync: false
       - key: SUPABASE_URL
         value: https://xftoukqkyitibufwljgl.supabase.co
       - key: SUPABASE_SERVICE_ROLE_KEY
