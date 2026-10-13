@@ -1,0 +1,33 @@
+# Candidate configuration only. No service has been created.
+# Package only the reviewed runtime files into a separate private repository.
+services:
+  - type: web
+    name: oj-shift-guide-pilot
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --omit=dev --ignore-scripts
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.21.0
+      - key: NODE_ENV
+        value: production
+      - key: GUIDEPAY_BIND_HOST
+        value: 0.0.0.0
+      - key: GUIDEPAY_TRUST_PROXY
+        value: "1"
+      - key: GUIDEPAY_BOKUN_ENABLED
+        value: "0"
+      - key: GUIDEPAY_LINE_ENABLED
+        value: "0"
+      - key: SUPABASE_DB_URL
+        sync: false
+      - key: SUPABASE_URL
+        value: https://xftoukqkyitibufwljgl.supabase.co
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: guidepay-private
