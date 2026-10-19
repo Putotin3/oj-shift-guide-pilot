@@ -86,3 +86,17 @@ before the fix and pass afterward, checking text bounds, panel bounds and exact
 preserved values. Before/after screenshots and measurements are in
 `../comparison-evidence/`; output is in `../comparison-before.txt` and
 `../comparison-after.txt`.
+
+## Combined validation and release boundary
+
+Node 24.21: **51 passed, zero failed/skipped**, including eight rendered browser
+tests, PostgreSQL/SQLite, session security and prior schedule regressions. Output:
+`../combined-release-tests.txt`; latest screenshots: `../combined-release-evidence/`.
+The photo browser fixture also applies the app's existing CSP, including its
+existing `data:`/`blob:` image allowance; no security policy change is needed.
+Server syntax and whitespace checks pass. All test mutations are isolated local
+synthetic data. No production assignment/profile mutation is used for acceptance.
+
+Deployment health and an exact deployed commit cannot establish authenticated UI
+acceptance. If the connected browser remains signed out, protected page/asset
+inspection and live first-save/assignment acceptance must be reported as unverified.

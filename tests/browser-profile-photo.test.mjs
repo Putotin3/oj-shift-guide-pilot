@@ -10,7 +10,11 @@ import {functions,serverSource} from './helpers.mjs';
 const edge=process.env.UI_BROWSER_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const syntheticSvg='<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><path fill="#d23d3d" d="M0 0h300v300H0z"/><path fill="#3357dd" d="M300 0h300v300H300z"/><circle cx="150" cy="150" r="48" fill="#ffdd00"/></svg>';
 test('first photo selection supports touch/keyboard positioning, safe cancel/retry and saved crop reload',{skip:!existsSync(edge),timeout:60000},async()=>{
-  const server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html; charset=utf-8');res.end(readFileSync(new URL('../index.html',import.meta.url)));});
+  const server=http.createServer((req,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+    res.end(readFileSync(new URL('../index.html',import.meta.url)));
+  });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
   try {
