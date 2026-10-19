@@ -1598,28 +1598,38 @@ function updatePayrollSummary(){
 }
 
 let liveTodayGuides=null,todayShiftLoadState='loading',managerTodayLoadSequence=0;
+let managerTodayRequest=null;
 let managerHomeReviewState={loading:true,error:false,claims:[]},managerHomeReviewSequence=0;
 function computeShiftPaidHours(startTime,endTime){const[sh,sm]=String(startTime||'0:0').split(':').map(Number);const[eh,em]=String(endTime||'0:0').split(':').map(Number);return Math.max(0,(eh*60+em-sh*60-sm))/60;}
+Object.assign(translations.en,{retrySchedule:'Retry',todayLoadFailed:'Could not load today’s schedule. Try again.'});
+Object.assign(translations.ja,{retrySchedule:'再試行',todayLoadFailed:'本日のシフトを読み込めませんでした。再試行してください。'});
+async function managerReadJson(url,timeoutMs=12000){
+  const controller=new AbortController();let timer;
+  try{return await Promise.race([
+    (async()=>{const response=await fetch(url,{credentials:'same-origin',signal:controller.signal});if(!response.ok)throw new Error('request_failed');return response.json();})(),
+    new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('request_timeout'));},timeoutMs);})
+  ]);}finally{clearTimeout(timer);}
+}
 async function loadTodayShifts(){
+  if(managerTodayRequest)return managerTodayRequest;
   const sequence=++managerTodayLoadSequence;
   todayShiftLoadState='loading';renderToday();updateWorkingNowCard();
-  try{
-    const today=managerTokyoTodayKey();
-    const [staffRes,shiftsRes]=await Promise.all([fetch('/api/schedule/staff',{credentials:'same-origin'}),fetch('/api/schedule/shifts?from='+today+'&to='+today,{credentials:'same-origin'})]);
-    if(!staffRes.ok||!shiftsRes.ok)throw new Error('load_failed');
-    const [staffData,shiftsData]=await Promise.all([staffRes.json(),shiftsRes.json()]);
-    if(sequence!==managerTodayLoadSequence)return;
-    const staffRows=staffData.staff||[],shifts=shiftsData.shifts||[],staffMap=new Map(staffRows.map(staff=>[staff.staffId,staff]));
-    liveTodayGuides=shifts.filter(s=>s.status==='scheduled'&&!s.actualEndAt).map(shift=>{
-      const staff=staffMap.get(shift.staffId)||{},name=shift.displayName||staff.displayName||'—',levelCode=staff.guideLevelCode||shift.role||'guide';
-      return {id:shift.id,staffId:shift.staffId,name,initials:payrollInitials(name),photoUrl:staff.photoUrl||null,level:levelCode==='training'?'training':'regular',rate:0,hours:0,tours:0,transport:0,live:'scheduled',activity:shift.locationMode==='direct'?'directStart':'storeShift',clockIn:shift.startTime,paidToday:Math.round(computeShiftPaidHours(shift.startTime,shift.endTime)*10)/10};
-    });
-    todayShiftLoadState='ready';
-    const hours=document.getElementById('homeScheduledHours'),training=document.getElementById('homeTrainingCount');
-    if(hours)hours.textContent=shifts.filter(s=>s.status==='scheduled').reduce((n,s)=>n+computeShiftPaidHours(s.startTime,s.endTime),0).toFixed(1)+'h';
-    if(training)training.textContent=String(staffRows.filter(s=>s.isActive&&s.guideLevelCode==='training').length);
-  }catch(e){if(sequence!==managerTodayLoadSequence)return;liveTodayGuides=null;todayShiftLoadState='error';for(const id of ['homeScheduledHours','homeTrainingCount']){const el=document.getElementById(id);if(el)el.textContent='—';}}
-  renderToday();updateWorkingNowCard();
+  managerTodayRequest=(async()=>{
+    try{
+      const today=managerTokyoTodayKey(),data=await managerReadJson('/api/schedule/shifts?from='+today+'&to='+today);
+      if(!Array.isArray(data.shifts))throw new Error('invalid_shifts');
+      if(sequence!==managerTodayLoadSequence)return;
+      const staffMap=new Map(managerScheduleStaff.map(staff=>[Number(staff.staffId),staff]));
+      liveTodayGuides=data.shifts.filter(shift=>shift.status==='scheduled'&&!shift.actualEndAt).map(shift=>{
+        const staff=staffMap.get(Number(shift.staffId))||{},name=shift.displayName||staff.displayName||'-',levelCode=staff.guideLevelCode||shift.role||'guide';
+        return {id:shift.id,staffId:shift.staffId,name,initials:payrollInitials(name),photoUrl:staff.photoUrl||null,level:levelCode==='training'?'training':'regular',rate:0,hours:0,tours:0,transport:0,live:'scheduled',activity:shift.locationMode==='direct'?'directStart':'storeShift',clockIn:shift.startTime,paidToday:Math.round(computeShiftPaidHours(shift.startTime,shift.endTime)*10)/10};
+      });
+      todayShiftLoadState='ready';
+      const hours=document.getElementById('homeScheduledHours');if(hours)hours.textContent=data.shifts.filter(shift=>shift.status==='scheduled').reduce((sum,shift)=>sum+computeShiftPaidHours(shift.startTime,shift.endTime),0).toFixed(1)+'h';
+    }catch(error){if(sequence!==managerTodayLoadSequence)return;liveTodayGuides=null;todayShiftLoadState='error';const hours=document.getElementById('homeScheduledHours');if(hours)hours.textContent='-';}
+    finally{managerTodayRequest=null;renderToday();updateWorkingNowCard();}
+  })();
+  return managerTodayRequest;
 }
 function updateWorkingNowCard(){const card=document.getElementById('workingCard');if(!card)return;const strong=card.querySelector('strong'),small=card.querySelector('small');if(strong)strong.textContent=todayShiftLoadState==='ready'?String((liveTodayGuides||[]).length):'—';if(small)small.textContent=t(todayShiftLoadState==='error'?'todayLoadFailed':todayShiftLoadState==='loading'?'todayLoading':'scheduledNotEnded');}
 
@@ -1799,12 +1809,14 @@ function loadManagerSchedule(){
 loadManagerSchedule();
 let managerScheduleStaff=[];
 let managerShiftRequestToken=0;
+const managerShiftDayStates=new Map();
 async function hydrateManagerShifts(date=managerShiftKey()){
   const requestToken=++managerShiftRequestToken;
+  managerShiftDayStates.set(date,'loading');renderManagerShiftBoard();
   try{
-    const [staffResponse,shiftResponse]=await Promise.all([fetch('/api/schedule/staff?date='+encodeURIComponent(date),{credentials:'same-origin'}),fetch(`/api/schedule/shifts?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`,{credentials:'same-origin'})]);
-    if(!staffResponse.ok||!shiftResponse.ok)return false;
-    const staffData=await staffResponse.json(),shiftData=await shiftResponse.json();if(requestToken!==managerShiftRequestToken||date!==managerShiftKey())return false;managerScheduleStaff=staffData.staff||[];guides=mergeManagerGuideRoster(managerScheduleStaff,guides);const historicalStaffIds=new Set((shiftData.shifts||[]).map(shift=>Number(shift.staffId)));managerScheduleStaff=managerScheduleStaff.map(row=>historicalStaffIds.has(Number(row.staffId))?{...row,isActive:true}:row);guides=mergeManagerGuideRoster(managerScheduleStaff,guides);managerRoster=authoritativeManagerRoster(managerScheduleStaff);
+    const [staffData,shiftData]=await Promise.all([managerReadJson('/api/schedule/staff?date='+encodeURIComponent(date)),managerReadJson(`/api/schedule/shifts?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`),loadManagerTourRange(date,date)]);
+    if(!Array.isArray(staffData.staff)||!Array.isArray(shiftData.shifts))throw new Error('invalid_schedule');
+    if(requestToken!==managerShiftRequestToken||date!==managerShiftKey())return false;managerScheduleStaff=staffData.staff||[];guides=mergeManagerGuideRoster(managerScheduleStaff,guides);const historicalStaffIds=new Set((shiftData.shifts||[]).map(shift=>Number(shift.staffId)));managerScheduleStaff=managerScheduleStaff.map(row=>historicalStaffIds.has(Number(row.staffId))?{...row,isActive:true}:row);guides=mergeManagerGuideRoster(managerScheduleStaff,guides);managerRoster=authoritativeManagerRoster(managerScheduleStaff);
     managerStaffShifts=managerStaffShifts.filter(rec=>rec.date!==date);
     for(const shift of shiftData.shifts||[]){
       const staff=managerScheduleStaff.find(row=>Number(row.staffId)===Number(shift.staffId)),name=shift.displayName||staff?.displayName;if(!name)continue;
@@ -1813,8 +1825,10 @@ async function hydrateManagerShifts(date=managerShiftKey()){
       else{rec.start=shift.startTime;rec.end=shift.endTime;rec.mode=shift.locationMode;rec.note=shift.note||rec.note;}
       rec.backendId=Number(shift.id);rec.staffId=Number(shift.staffId);rec.version=Number(shift.version);
     }
+    managerShiftDayStates.set(date,'ready');
+    const training=document.getElementById('homeTrainingCount');if(training)training.textContent=String(managerScheduleStaff.filter(staff=>staff.isActive&&staff.guideLevelCode==='training').length);
     renderManagerShiftBoard();return true;
-  }catch{return false;}
+  }catch{if(requestToken===managerShiftRequestToken){managerShiftDayStates.set(date,'error');renderManagerShiftBoard();}return false;}
 }
 async function persistManagerShift(rec){
   if(!rec)return false;
@@ -1824,25 +1838,32 @@ async function persistManagerShift(rec){
   try{const csrf=await ensureManagerCsrf(),response=await fetch('/api/schedule/shifts',{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify(body)}),data=await response.json().catch(()=>({}));if(response.status===409){await hydrateManagerShifts(rec.date);return false;}if(!response.ok)return false;rec.backendId=Number(data.shift.id);rec.staffId=Number(data.shift.staffId);rec.version=Number(data.shift.version);persistManagerSchedule();return true;}catch{return false;}
 }
 let managerTourLoadSequence=0;
+const managerTourDateTokens=new Map(),managerTourRangeRequests=new Map(),managerTourDayStates=new Map();
+const managerAssignmentRequests=new Map();
+function managerTourFromApi(t){return {uid:`tour-${t.id}`,backendId:Number(t.id),date:t.tourDate,time:t.startTime,end:t.endTime,type:t.tourType,name:t.title,guests:t.guestCount,guides:Array.isArray(t.guideNames)?t.guideNames:[],meeting:t.meetingPoint||'',manager:t.assignedBy||t.updatedBy||t.createdBy||'-',updated:t.updatedAt||'-',displayColor:t.displayColor||'#64748b',version:t.version};}
+function managerTourRangeDays(from,to){const days=[];for(let date=new Date(from+'T12:00:00');;date.setDate(date.getDate()+1)){const key=managerDateKey(date.getFullYear(),date.getMonth(),date.getDate());if(key>to)break;days.push(key);}return days;}
+function refreshManagerTourViews(){renderManagerTours();renderManagerShiftBoard();}
+async function loadManagerTourRange(from,to){
+  // Demo/local-only rows can reuse live tour UIDs. They must never shadow an
+  // authenticated tour lookup once server hydration starts.
+  for(let index=managerTours.length-1;index>=0;index--)if(!managerTours[index].backendId)managerTours.splice(index,1);
+  const range=from+'|'+to;if(managerTourRangeRequests.has(range))return managerTourRangeRequests.get(range);
+  const sequence=++managerTourLoadSequence,days=managerTourRangeDays(from,to);
+  for(const key of days){managerTourDateTokens.set(key,sequence);managerTourDayStates.set(key,'loading');}
+  const request=(async()=>{
+    try{
+      const data=await managerReadJson('/api/tours?from='+from+'&to='+to);
+      if(!Array.isArray(data.tours))throw new Error('invalid_tours');
+      for(const key of days){if(managerTourDateTokens.get(key)!==sequence)continue;const incoming=data.tours.filter(row=>row.tourDate===key),ids=new Set(incoming.map(row=>Number(row.id)));for(let index=managerTours.length-1;index>=0;index--)if(managerTours[index].date===key||ids.has(managerTours[index].backendId))managerTours.splice(index,1);managerTours.push(...incoming.map(managerTourFromApi));managerTourDayStates.set(key,'ready');}
+      refreshManagerTourViews();return true;
+    }catch(error){for(const key of days)if(managerTourDateTokens.get(key)===sequence)managerTourDayStates.set(key,'error');refreshManagerTourViews();throw error;}
+    finally{managerTourRangeRequests.delete(range);}
+  })();
+  managerTourRangeRequests.set(range,request);return request;
+}
 async function hydrateManagerTours(){
-  const sequence=++managerTourLoadSequence;
-  const y=managerTourDate.getFullYear(),m=managerTourDate.getMonth();
-  const from=managerDateKey(y,m,1),to=managerDateKey(y,m,new Date(y,m+1,0).getDate());
-  try{
-    const [tourResponse,typeResponse]=await Promise.all([
-      fetch('/api/tours?from='+from+'&to='+to,{credentials:'same-origin'}),
-      fetch('/api/admin/tour-types',{credentials:'same-origin'})
-    ]);
-    if(sequence!==managerTourLoadSequence)return;
-    if(!tourResponse.ok)throw new Error('tour_load_failed');
-    if(typeResponse.ok){const typeData=await typeResponse.json();managerTourTypeColors=Object.fromEntries((typeData.tourTypes||[]).map(x=>[x.key,x.displayColor||'#64748b']));}
-    const data=await tourResponse.json();
-    if(sequence!==managerTourLoadSequence)return;
-    if(Array.isArray(data.tours)){
-      managerTours.splice(0,managerTours.length,...data.tours.map(t=>({uid:`tour-${t.id}`,backendId:Number(t.id),date:t.tourDate,time:t.startTime,type:t.tourType,name:t.title,guests:t.guestCount,guides:t.guideNames||[],meeting:t.meetingPoint||'',manager:t.updatedBy||t.createdBy||'—',updated:t.updatedAt||'—',displayColor:t.displayColor||managerTourTypeColors[t.tourType]||'#64748b',version:t.version})));
-      renderManagerTours();
-    }
-  }catch(e){if(sequence!==managerTourLoadSequence)return;managerTours.splice(0,managerTours.length);renderManagerTours();showToast(currentLang==='ja'?'ツアーを読み込めませんでした。もう一度お試しください。':'Could not load tours. Please try again.');}
+  const y=managerTourDate.getFullYear(),m=managerTourDate.getMonth(),from=managerDateKey(y,m,1),to=managerDateKey(y,m,new Date(y,m+1,0).getDate());
+  try{await loadManagerTourRange(from,to);}catch{showToast(currentLang==='ja'?'ツアーを読み込めませんでした。再試行してください。':'Could not load tours. Please try again.');}
 }
 // Manual/offline tour entry: posts through /api/tours with a configured
 // tour_type_configs id, so manual work is recorded without booking-system import.
@@ -1914,7 +1935,7 @@ ensureSegmentIds();
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 function minutesToTime(mins){mins=Math.round(mins/30)*30;mins=clamp(mins,0,23*60+30);return `${String(Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;}
 function tourDurationMinutes(type){return type==='half'?240:type==='food'?180:type==='bar'?120:type==='private'?360:120;}
-function tourEndTime(ev){return minutesToTime(shiftTimeMinutes(ev.time)+tourDurationMinutes(ev.type));}
+function tourEndTime(ev){if(ev.end)return ev.end;return minutesToTime(shiftTimeMinutes(ev.time)+tourDurationMinutes(ev.type));}
 function recFor(date,name){return managerStaffShifts.find(x=>x.date===date&&x.name===name);}
 function ensureShiftCovers(rec,start,end){
   if(!rec)return;
@@ -2319,7 +2340,7 @@ function renderManagerTours(){
   hydrateAvatarPhotos(grid);
   hydrateAvatarPhotos(document.getElementById('managerTourMobile'));
 }
-function moveManagerTourMonth(delta){managerTourDate=new Date(managerTourDate.getFullYear(),managerTourDate.getMonth()+delta,1);managerTours.splice(0,managerTours.length);renderManagerTours();hydrateManagerTours()}
+function moveManagerTourMonth(delta){managerTourDate=new Date(managerTourDate.getFullYear(),managerTourDate.getMonth()+delta,1);renderManagerTours();hydrateManagerTours()}
 function openManagerTour(id){
   const ev=managerTourById(id);if(!ev)return;
   const d=new Date(ev.date+'T00:00:00');
@@ -2329,15 +2350,24 @@ function openManagerTour(id){
   hydrateAvatarPhotos(document.getElementById('drawerContent'));
   document.getElementById('drawerBackdrop').hidden=false;document.getElementById('drawer').hidden=false;document.getElementById('drawer').hidden=false;document.getElementById('drawer').classList.add('open');openManagerDrawer();
 }
+async function persistManagerTourAssignment(ev,names){
+  if(!ev?.backendId||managerAssignmentRequests.has(ev.backendId))return false;
+  managerAssignmentRequests.set(ev.backendId,true);
+  try{
+    const csrf=await ensureManagerCsrf(),response=await fetch(`/api/tours/${ev.backendId}/assignments`,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({guideNames:names,expectedVersion:ev.version})});
+    if(!response.ok){if(response.status===409)await loadManagerTourRange(ev.date,ev.date);throw new Error('assignment_failed');}
+    const data=await response.json();if(!data.tour||!Array.isArray(data.tour.guideNames))throw new Error('invalid_tour');
+    const index=managerTours.findIndex(row=>row.backendId===ev.backendId);if(index>=0)managerTours.splice(index,1,managerTourFromApi(data.tour));
+    managerTourDateTokens.set(ev.date,++managerTourLoadSequence);managerTourDayStates.set(ev.date,'ready');
+    refreshManagerTourViews();return true;
+  }catch{showToast(currentLang==='ja'?'保存できませんでした。最新の内容を確認して再試行してください。':'Could not save assignment. Check the latest tour and try again.');return false;}
+  finally{managerAssignmentRequests.delete(ev.backendId);}
+}
 async function saveManagerAssignment(id){
   const ev=managerTourById(id);if(!ev)return;
-  const guides=[...document.querySelectorAll('.assign-check:checked')].map(x=>x.value);ev.guides=guides;
-   if(ev.backendId){try{const csrf=await ensureManagerCsrf();const response=await fetch(`/api/tours/${ev.backendId}/assignments`,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({guideNames:guides,expectedVersion:ev.version})});if(!response.ok)throw new Error('assignment');const data=await response.json();ev.version=data.tour?.version||ev.version;ev.guides=data.tour?.guideNames||guides;}catch(error){showToast(currentLang==='ja'?'保存できませんでした。':'Could not save assignment.');return;}}
-  ev.manager=currentLang==='ja'?'Manager':'Manager';
-  ev.updated=currentLang==='ja'?'8月12日 19:06':'Aug 12, 19:06';
-  closeDrawer();renderManagerTours();showToast(t('assignmentSaved'));
+  const names=[...document.querySelectorAll('.assign-check:checked')].map(input=>input.value);
+  if(await persistManagerTourAssignment(ev,names)){closeDrawer();showToast(t('assignmentSaved'));}
 }
-
 
 function requestMonthKey(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
 function requestCycleForMonth(d){
@@ -2462,18 +2492,29 @@ function assignShiftFromRequest(requestId,targetName){const req=guideShiftReques
 
 function renderOpenTours(){
   const list=document.getElementById('openTourList'),count=document.getElementById('openTourCount');if(!list)return;
+  const state=managerTourDayStates.get(managerShiftKey())||'loading';
+  if(state!=='ready'){count.textContent='-';list.innerHTML=`<div class="empty-compact" role="status">${t(state==='error'?'todayLoadFailed':'todayLoading')}${state==='error'?`<button type="button" class="mini-button" data-retry-day-tours>${t('retrySchedule')}</button>`:''}</div>`;list.querySelector('[data-retry-day-tours]')?.addEventListener('click',()=>loadManagerTourRange(managerShiftKey(),managerShiftKey()).catch(()=>{}));return;}
   const key=managerShiftKey();const dayTours=managerTours.filter(e=>e.date===key).sort((a,b)=>a.time.localeCompare(b.time));
   count.textContent=dayTours.length?`${dayTours.length} ${currentLang==='ja'?'件':'tours'}`:'';
   if(!dayTours.length){list.innerHTML=`<div class="empty-compact">${t('noToursForDate')}</div>`;return;}
   list.innerHTML=dayTours.map(ev=>{
-    const assigned=ev.guides.filter(n=>guides.some(g=>g.name===n));
+    const assigned=ev.guides;
     return `<div class="open-tour-chip ${assigned.length?'':'needs'}" draggable="true" data-tour-id="${managerTourId(ev)}" title="${escapeManagerText(ev.guides.join(', ')||t('noGuidesAssigned'))}"><span class="open-tour-chip-time">${ev.time}</span><span class="open-tour-chip-copy"><strong>${escapeManagerText(ev.name)}</strong><span>${assigned.length?`${escapeManagerText(assigned.join(', '))} · ${t('assigned')}`:t('unassigned')}</span></span></div>`;
   }).join('');
   list.querySelectorAll('.open-tour-chip').forEach(el=>{el.addEventListener('dragstart',e=>beginTourDrag(e,el.dataset.tourId,el));el.addEventListener('dragend',()=>endBoardDrag());});
 }
+// Assignment overlays are derived from the same tours as the calendar. They
+// never create, extend or persist a paid work shift or duplicate a stored task.
+function managerShiftSegments(rec){
+  const tasks=(rec.segments||[]).filter(segment=>!segment.tourId);
+  const assigned=managerTours.filter(tour=>tour.date===rec.date&&tour.guides.includes(rec.name)).map(tour=>({id:`assigned-${tour.backendId}`,tourId:managerTourId(tour),start:tour.time,end:tourEndTime(tour),label:tour.name,type:tour.type,derivedTour:true}));
+  return [...tasks,...assigned].sort((a,b)=>a.start.localeCompare(b.start));
+}
 function renderManagerShiftBoard(){
   const board=document.getElementById('managerShiftBoard');if(!board)return;const key=managerShiftKey();const dayRecords=managerStaffShifts.filter(x=>x.date===key);const guideRecords=dayRecords.filter(x=>!isManagerPerson(x.name));const managerRecords=dayRecords.filter(x=>isManagerPerson(x.name));
   const dateControl=document.getElementById('shiftDayLabel');if(dateControl){dateControl.value=key;dateControl.setAttribute('aria-label',currentLang==='ja'?'スケジュール日':'Schedule date');}
+  const state=managerShiftDayStates.get(key)||'loading';
+  if(state!=='ready'){renderOpenTours();board.innerHTML=`<div class="empty-compact" role="status">${t(state==='error'?'todayLoadFailed':'todayLoading')}${state==='error'?`<button type="button" class="mini-button" data-retry-day-schedule>${t('retrySchedule')}</button>`:''}</div>`;board.querySelector('[data-retry-day-schedule]')?.addEventListener('click',()=>hydrateManagerShifts(managerShiftKey()));return;}
   document.getElementById('sbScheduled').textContent=guideRecords.length;document.getElementById('sbStore').textContent=guideRecords.filter(x=>x.mode==='store').length;document.getElementById('sbDirect').textContent=guideRecords.filter(x=>x.mode==='direct').length;document.getElementById('sbOff').textContent=Math.max(0,guides.length-guideRecords.length);const nav=document.getElementById('shiftNavCount');if(nav)nav.textContent=dayRecords.length;
   renderOpenTours();renderShiftRequestsPool();
   const hourLabels=Array.from({length:15},(_,i)=>`<span style="left:${(i/14)*100}%">${String(i+8).padStart(2,'0')}:00</span>`).join('');let html=`<div class="sb-hours"><div class="sb-name-head">${currentLang==='ja'?'チーム':'Team'}</div><div class="sb-hour-grid">${hourLabels}</div></div>`;
@@ -2482,7 +2523,7 @@ function renderManagerShiftBoard(){
     if(req){const rl=shiftTimePct(req.start),rw=Math.max(1,shiftTimePct(req.end)-rl);track+=`<div class="sb-availability-window" style="left:${rl}%;width:${rw}%" title="${t('requestedHours')} ${req.start}–${req.end}"></div>`;}
     if(rec){
       const left=shiftTimePct(rec.start),width=Math.max(1,shiftTimePct(rec.end)-left);track+=`<div class="sb-shift ${rec.mode==='direct'?'direct':''}" draggable="${canEditRow}" data-shift-guide="${escapeManagerText(p.name)}" data-shift-start="${rec.start}" data-shift-end="${rec.end}" style="left:${left}%;width:${width}%" title="${canEditRow?`${t('dragShiftHint')} ${t('doubleClickEdit')}`:(currentLang==='ja'?'閲覧のみ':'View only')}">${canEditRow?`<span class="shift-resize-handle left" data-resize-edge="start" title="${t('resizeShiftHint')}"></span>`:''}<span class="sb-shift-label">${rec.note?'📝 ':''}${rec.mode==='direct'?t('directStart'):t('storeShift')} · ${rec.start}–${rec.end}${rec.note?` <span class="shift-note-preview"><span class="shift-note-sep">·</span> ${escapeManagerText(rec.note)}</span>`:''}</span>${canEditRow?`<span class="shift-resize-handle right" data-resize-edge="end" title="${t('resizeShiftHint')}"></span>`:''}</div>`;
-      rec.segments.forEach(seg=>{const sl=shiftTimePct(seg.start),sw=Math.max(1,shiftTimePct(seg.end)-sl);track+=`<div class="sb-task ${seg.type}" draggable="${canEditRow}" data-seg-id="${seg.id}" data-guide="${escapeManagerText(p.name)}" style="left:${sl}%;width:${sw}%" title="${seg.start}–${seg.end} · ${escapeManagerText(seg.label)}">${escapeManagerText(seg.label)}</div>`;});
+      managerShiftSegments(rec).forEach(seg=>{const sl=shiftTimePct(seg.start),sw=Math.max(1,shiftTimePct(seg.end)-sl);track+=`<div class="sb-task ${seg.type}" draggable="${canEditRow}" ${seg.derivedTour?`data-assignment-tour="${seg.tourId}"`:""} data-seg-id="${seg.id}" data-guide="${escapeManagerText(p.name)}" style="left:${sl}%;width:${sw}%" title="${seg.start}–${seg.end} · ${escapeManagerText(seg.label)}">${escapeManagerText(seg.label)}</div>`;});
     }else if(canEditRow) track+=`<div class="sb-unassigned" data-add-guide="${escapeManagerText(p.name)}">＋ ${t('assignShift')}</div>`;
     const roleBadge=role==='manager'?`<span class="sb-manager-label">${currentLang==='ja'?'管理者':'Manager'}</span>`:p.role==='leader'?`<span class="sb-leader-label">${currentLang==='ja'?'リーダー':'Leader'}</span>`:`<span class="sb-edit-hint">${t('editHint')}</span>`;const outside=req&&rec&&(shiftTimeMinutes(rec.start)<shiftTimeMinutes(req.start)||shiftTimeMinutes(rec.end)>shiftTimeMinutes(req.end));const reqLine=req?`<span class="sb-request-label">${t('requestedHours')} ${req.start}–${req.end}${outside?` <b class="sb-outside-badge">${t('outsideRequest')}</b>`:''}</span>`:'';
     return `<div class="sb-row ${role==='manager'?'manager-row':''} ${req?'request-match':''} ${outside?'outside-request':''}" data-guide="${escapeManagerText(p.name)}"><div class="sb-person" ${canEditRow?`data-edit-guide="${escapeManagerText(p.name)}"`:''}><span class="avatar schedule-avatar" data-photo-name="${escapeManagerText(p.name)}">${escapeManagerText(schedulePersonInitials(p.name))}</span><div class="sb-person-copy"><strong>${escapeManagerText(schedulePersonLabel(p.name))}</strong><span>${rec?`${rec.start}–${rec.end}`:t('noShift')}</span>${reqLine}</div>${roleBadge}</div><div class="sb-track ${role==='manager'?'manager-track':''}" data-drop-guide="${escapeManagerText(p.name)}" data-role="${role}">${track}</div></div>`;
@@ -2497,7 +2538,7 @@ function renderManagerShiftBoard(){
   board.querySelectorAll('[data-add-guide]').forEach(el=>el.onclick=e=>{e.stopPropagation();openShiftEditor(el.dataset.addGuide)});
   board.querySelectorAll('.shift-resize-handle').forEach(handle=>{handle.addEventListener('pointerdown',e=>beginShiftResize(e,handle));handle.addEventListener('dragstart',e=>e.preventDefault());handle.addEventListener('dblclick',e=>e.stopPropagation());});
   board.querySelectorAll('.sb-shift').forEach(el=>{el.addEventListener('dragstart',e=>{if(shiftResizeState){e.preventDefault();return;}beginShiftDrag(e,el.dataset.shiftGuide,el)});el.addEventListener('dragend',e=>finishBoardDrag(e));el.addEventListener('dblclick',e=>{e.stopPropagation();if(!(managerSessionRole==='leader'&&isManagerPerson(el.dataset.shiftGuide)))openShiftEditor(el.dataset.shiftGuide);});});
-  board.querySelectorAll('.sb-task').forEach(el=>{el.addEventListener('dragstart',e=>beginSegmentDrag(e,el.dataset.guide,el.dataset.segId,el));el.addEventListener('dragend',()=>endBoardDrag());el.addEventListener('dblclick',e=>{e.stopPropagation();if(!(managerSessionRole==='leader'&&isManagerPerson(el.dataset.guide)))openShiftEditor(el.dataset.guide);});});
+  board.querySelectorAll('.sb-task').forEach(el=>{el.addEventListener('dragstart',e=>{if(el.dataset.assignmentTour){beginTourDrag(e,el.dataset.assignmentTour,el);boardDragState.sourceGuide=el.dataset.guide;return;}beginSegmentDrag(e,el.dataset.guide,el.dataset.segId,el)});el.addEventListener('dragend',()=>endBoardDrag());el.addEventListener('dblclick',e=>{e.stopPropagation();if(el.dataset.assignmentTour){openManagerTour(el.dataset.assignmentTour);return;}if(!(managerSessionRole==='leader'&&isManagerPerson(el.dataset.guide)))openShiftEditor(el.dataset.guide);});});
   board.querySelectorAll('.sb-track').forEach(track=>{track.addEventListener('dragover',boardDragOver);track.addEventListener('dragleave',boardDragLeave);track.addEventListener('drop',boardDrop);track.addEventListener('dblclick',e=>{if(e.target.closest('.sb-task,.sb-unassigned')||managerSessionRole==='leader'&&track.dataset.role==='manager')return;openShiftEditor(track.dataset.dropGuide);});});
 }
 function setManagerShiftDate(value){if(!/^\d{4}-\d{2}-\d{2}$/.test(String(value||'')))return;const [year,month,day]=String(value).split('-').map(Number);const next=new Date(year,month-1,day,12,0,0);if(next.getFullYear()!==year||next.getMonth()!==month-1||next.getDate()!==day)return;managerShiftDate=next;renderManagerShiftBoard();hydrateManagerShifts(managerShiftKey());}
@@ -2556,7 +2597,7 @@ function boardDrop(e){
   if(!targetRec){showToast(t('dropNeedsShift'));endBoardDrag();return;}
   const r=track.getBoundingClientRect(),pct=clamp((e.clientX-r.left)/r.width,0,1),dropMins=Math.round((SCHEDULE_DAY_START_MIN+pct*SCHEDULE_DAY_SPAN_MIN)/30)*30;
   if(boardDragState.kind==='segment')moveSegmentByDrag(boardDragState,targetName,dropMins);
-  else if(boardDragState.kind==='tour')assignTourByDrop(boardDragState.tourId,targetName);
+  else if(boardDragState.kind==='tour')assignTourByDrop(boardDragState.tourId,targetName,boardDragState.sourceGuide);
   endBoardDrag();
 }
 function moveShiftByDrag(state,cursorMins){const rec=recFor(state.date,state.guide);if(!rec)return;const duration=Math.max(30,state.duration||shiftTimeMinutes(rec.end)-shiftTimeMinutes(rec.start)),offset=Number.isFinite(state.grabOffset)?state.grabOffset:0;let newStart=Math.round((cursorMins-offset)/30)*30;newStart=clamp(newStart,SCHEDULE_DAY_START_MIN,SCHEDULE_DAY_END_MIN-duration);const newEnd=newStart+duration;rec.start=minutesToTime(newStart);rec.end=minutesToTime(newEnd);const outside=(rec.segments||[]).filter(seg=>shiftTimeMinutes(seg.start)<newStart||shiftTimeMinutes(seg.end)>newEnd).length;persistManagerSchedule();persistManagerShift(rec);renderManagerShiftBoard();renderManagerRequests();showToast(t('shiftMovedByDrag',{start:rec.start,end:rec.end})+(outside?` ${t('shiftOutsideAssignments',{count:outside})}`:''));}
@@ -2567,9 +2608,11 @@ function moveSegmentByDrag(state,targetName,dropMins){
   if(seg.tourId){const ev=managerTourById(seg.tourId);if(ev){ev.time=newStart;ev.updated=currentLang==='ja'?'8月12日 19:34':'Aug 12, 19:34';managerStaffShifts.forEach(rec=>{const linked=rec.segments.filter(x=>x.tourId===seg.tourId);linked.forEach(x=>{x.start=newStart;x.end=newEnd;});if(linked.length)ensureShiftCovers(rec,newStart,newEnd);});}}
   persistManagerSchedule();renderManagerShiftBoard();renderManagerTours();showToast(sourceRec!==targetRec?t('tourReassigned'):t('assignmentMoved'));
 }
-function assignTourByDrop(tourId,targetName){
-  const ev=managerTourById(tourId),rec=recFor(managerShiftKey(),targetName);if(!ev||!rec)return;if(ev.guides.includes(targetName)){showToast(t('alreadyAssigned'));return;}
-  ev.guides.push(targetName);const start=ev.time,end=tourEndTime(ev);rec.segments.push({id:`seg-${segmentSeq++}`,tourId,label:ev.name,type:ev.type,start,end});ensureShiftCovers(rec,start,end);ev.manager='Manager';ev.updated=currentLang==='ja'?'8月12日 19:34':'Aug 12, 19:34';persistManagerSchedule();renderManagerShiftBoard();renderManagerTours();showToast(t('tourAdded'));
+async function assignTourByDrop(tourId,targetName,sourceName){
+  const ev=managerTourById(tourId),rec=recFor(managerShiftKey(),targetName);if(!ev||!rec)return;
+  if(ev.guides.includes(targetName)&&!sourceName){showToast(t('alreadyAssigned'));return;}
+  const names=[...new Set([...ev.guides.filter(name=>name!==sourceName),targetName])];
+  if(await persistManagerTourAssignment(ev,names))showToast(t('tourAdded'));
 }
 let shiftDraft=null;
 const MANAGER_SHIFT_NOTE_PRESETS=[['shiftNotePresetTour','Going directly to the tour'],['shiftNotePresetHomeTour','Going directly home after the tour'],['shiftNotePresetHomeShift','Going directly home after shift'],['shiftNotePresetStore','Going directly to the store'],['shiftNotePresetTrainingBefore','Training before shift'],['shiftNotePresetTrainingAfter','Training after shift'],['shiftNotePresetLate','Arriving later'],['shiftNotePresetEarly','Leaving earlier'],['shiftNotePresetOther','Other']];
@@ -2667,7 +2710,7 @@ const managerPositiveMessageKeys=['positiveMessageHaveAGreatDay','positiveMessag
 function renderManagerPositiveMessage(){const root=document.querySelector('[data-positive-message]');if(!root)return;const today=managerTodayDate().toISOString().slice(0,10);let index=0;try{const key='guidepay-positive-message:'+today;const stored=localStorage.getItem(key);index=stored===null?(today.split('-').join('').split('').reduce((sum,value)=>sum+Number(value),0)%managerPositiveMessageKeys.length):Number(stored);if(stored===null)localStorage.setItem(key,String(index))}catch{}root.textContent=t(managerPositiveMessageKeys[index]||managerPositiveMessageKeys[0])}
 function renderToday(){
   const activeWorkers=todayShiftLoadState==='ready'?(liveTodayGuides||[]):[],workerList=document.getElementById('workerList');
-  if(todayShiftLoadState!=='ready')workerList.innerHTML='<div class="empty-compact" role="status">'+t(todayShiftLoadState==='error'?'todayLoadFailed':'todayLoading')+'</div>';
+  if(todayShiftLoadState!=='ready'){workerList.innerHTML='<div class="empty-compact" role="status">'+t(todayShiftLoadState==='error'?'todayLoadFailed':'todayLoading')+(todayShiftLoadState==='error'?'<button type="button" class="mini-button" data-retry-today>'+t('retrySchedule')+'</button>':'')+'</div>';workerList.querySelector('[data-retry-today]')?.addEventListener('click',loadTodayShifts);}
   else workerList.innerHTML=activeWorkers.length?activeWorkers.map(g=>`<div class="worker-row">${person(g,false)}<span class="status">${t('todayScheduled')}</span><div class="worker-activity"><strong>${activityLabel(g.activity)}</strong><span>${t('scheduledStart',{time:g.clockIn})}</span></div><div class="worker-hours"><strong>${g.paidToday.toFixed(1)}h</strong><span>${t('scheduledDuration')}</span></div><div class="worker-action"><button class="mini-button" onclick="endShift(${g.id})">${t('endShift')}</button></div></div>`).join(''):'<div class="empty-compact">'+t('noWorkingNow')+'</div>';
   hydrateAvatarPhotos(workerList);
   renderHomeReviewQueue();
@@ -5130,9 +5173,9 @@ async function initManagerSession(){
   if(nameEl)nameEl.textContent='';
   if(avatarEl)avatarEl.textContent='…';
   if(logoutBtn)logoutBtn.style.display='none';
-  try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(r.ok){const me=await r.json();sessionPermissions=me.permissions||[];managerSessionRole=me.role||null;managerCsrfToken=me.csrfToken||'';const dn=me.displayName||'';managerDisplayName=dn;if(dn){if(nameEl){nameEl.textContent=dn;nameEl.dataset.i18n='';}if(avatarEl)avatarEl.textContent=dn.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase();}if(logoutBtn)logoutBtn.style.display='';}else{if(nameEl){nameEl.textContent=t('manager');nameEl.dataset.i18n='manager';}if(avatarEl)avatarEl.textContent='?';if(logoutBtn)logoutBtn.style.display='';}}catch(e){if(nameEl){nameEl.textContent=t('manager');nameEl.dataset.i18n='manager';}if(avatarEl)avatarEl.textContent='?';if(logoutBtn)logoutBtn.style.display='';}
+  try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(r.ok){const me=await r.json();sessionPermissions=me.permissions||[];managerSessionRole=me.role||null;managerCsrfToken=me.csrfToken||'';notificationCsrf=managerCsrfToken;loadCompanyLogo(me);const dn=me.displayName||'';managerDisplayName=dn;if(dn){if(nameEl){nameEl.textContent=dn;nameEl.dataset.i18n='';}if(avatarEl)avatarEl.textContent=dn.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase();}if(logoutBtn)logoutBtn.style.display='';}else{if(nameEl){nameEl.textContent=t('manager');nameEl.dataset.i18n='manager';}if(avatarEl)avatarEl.textContent='?';if(logoutBtn)logoutBtn.style.display='';}}catch(e){if(nameEl){nameEl.textContent=t('manager');nameEl.dataset.i18n='manager';}if(avatarEl)avatarEl.textContent='?';if(logoutBtn)logoutBtn.style.display='';}
   applyManagerNavVisibility();
-  applyManagerRoleBadge();loadManagerProfile();loadCompanyLogo();
+  applyManagerRoleBadge();loadManagerProfile();
   renderManagerIdentity();
   document.getElementById('sidebarLogout').onclick=async()=>{try{const r=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':managerCsrfToken}});if(r.ok){location.href='/login';}else{showToast(t('logoutFailed'));}}catch(e){showToast(t('logoutFailed'));}};
   renderManagerPositiveMessage();loadManagerHomeNotices();switchView(firstAllowedView());
@@ -5150,6 +5193,7 @@ function switchView(id){
   closeManagerSidebar();
   document.getElementById('managerPositiveMessage').hidden=id!=='today';
   if(id==='today'){loadTodayShifts();loadHomeReviewQueue();}
+  if(id==='tours')hydrateManagerTours();
   if(id==='history')loadAuditHistory();
   if(id==='notices')loadManagerNoticesPage();
   if(id==='training')loadTrainingQualifications();
@@ -5175,7 +5219,7 @@ async function saveManagerProfile(event){event.preventDefault();const feedback=d
 async function changeManagerPassword(event){event.preventDefault();const feedback=document.getElementById('passwordFeedback');feedback.textContent='';const payload={['current'+'Password']:document.getElementById('currentPassword').value,['new'+'Password']:document.getElementById('newPassword').value,['confirm'+'Password']:document.getElementById('confirmPassword').value};try{const response=await fetch('/api/profile/password',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':managerCsrfToken},body:JSON.stringify(payload)}),data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'password');event.target.reset();feedback.textContent=currentLang==='ja'?'パスワードを変更しました。':'Password changed.';}catch(error){feedback.textContent=profileUiMessage(error.message,currentLang==='ja'?'パスワードを変更できませんでした。':'Could not change password.')}}
 async function uploadManagerImage(kind){const input=document.getElementById(kind==='photo'?'profilePhotoInput':'companyLogoInput'),feedback=document.getElementById(kind==='photo'?'profilePhotoFeedback':'companyLogoFeedback'),file=input?.files?.[0];if(!file)return;feedback.textContent='';const endpoint=kind==='photo'?'/api/profile/photo':'/api/company/logo';try{const response=await fetch(endpoint,{method:'POST',credentials:'same-origin',headers:{'Content-Type':file.type,'X-Filename':file.name,'X-CSRF-Token':managerCsrfToken},body:file}),data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||'upload');const url=kind==='photo'?'/api/profile/photo':'/api/company/logo';setImagePreview(document.getElementById(kind==='photo'?'profilePhotoPreview':'companyLogoPreview'),url,kind==='photo'?profileInitials(managerDisplayName):'OJ');feedback.textContent=currentLang==='ja'?'アップロードしました。':'Uploaded.';input.value='';if(kind==='photo'){const nameSlot=document.getElementById('profilePhotoFileName');if(nameSlot)nameSlot.textContent='';managerProfile={...(managerProfile||{}),photoUrl:url};}else{document.querySelectorAll('.brand-mark').forEach(mark=>{mark.innerHTML='<img src="/api/company/logo?v='+Date.now()+'" alt="">';});}}catch(error){feedback.textContent=profileUiMessage(error.message,currentLang==='ja'?'アップロードできませんでした。':'Could not upload image.')}}
 async function removeManagerImage(kind){const feedback=document.getElementById(kind==='photo'?'profilePhotoFeedback':'companyLogoFeedback'),endpoint=kind==='photo'?'/api/profile/photo':'/api/company/logo';try{const response=await fetch(endpoint,{method:'DELETE',credentials:'same-origin',headers:{'X-CSRF-Token':managerCsrfToken}}),data=await response.json().catch(()=>({}));if(!response.ok&&response.status!==404)throw new Error(data.error||'remove');setImagePreview(document.getElementById(kind==='photo'?'profilePhotoPreview':'companyLogoPreview'),null,kind==='photo'?profileInitials(managerDisplayName):'OJ');if(kind==='logo')document.querySelectorAll('.brand-mark').forEach(mark=>{mark.textContent='OJ';});feedback.textContent=currentLang==='ja'?'削除しました。':'Removed.';}catch(error){feedback.textContent=profileUiMessage(error.message,currentLang==='ja'?'削除できませんでした。':'Could not remove image.')}}
-async function loadCompanyLogo(){const preview=document.getElementById('companyLogoPreview');try{const auth=await fetch('/api/auth/me',{credentials:'same-origin'}),me=auth.ok?await auth.json():{};if(me.companyLogoUrl){if(preview)setImagePreview(preview,me.companyLogoUrl,'OJ');document.querySelectorAll('.brand-mark').forEach(mark=>{mark.innerHTML='<img src="'+me.companyLogoUrl+'?v='+Date.now()+'" alt="">';});}else if(preview)setImagePreview(preview,null,'OJ');}catch{if(preview)setImagePreview(preview,null,'OJ')}}
+async function loadCompanyLogo(identity){const preview=document.getElementById('companyLogoPreview');try{const me=identity||await (await fetch('/api/auth/me',{credentials:'same-origin'})).json();if(me.companyLogoUrl){if(preview)setImagePreview(preview,me.companyLogoUrl,'OJ');document.querySelectorAll('.brand-mark').forEach(mark=>{mark.innerHTML='<img src="'+me.companyLogoUrl+'?v='+Date.now()+'" alt="">';});}else if(preview)setImagePreview(preview,null,'OJ');}catch{if(preview)setImagePreview(preview,null,'OJ')}}
 
 document.getElementById('profileForm')?.addEventListener('submit',saveManagerProfile);
 document.getElementById('profilePasswordForm')?.addEventListener('submit',changeManagerPassword);
@@ -5355,7 +5399,6 @@ function applyManagerAccent(value){const hex=managerAccentHexValid(value)?String
 async function saveManagerAccent(hex){applyManagerAccent(hex);try{const csrf=await ensureManagerCsrf();await fetch('/api/preferences',{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({accent:hex})})}catch(e){/* server save failed - the on-screen choice still applies immediately */}}
 function initManagerAccentControls(){const wrap=document.getElementById('accentPresets');if(!wrap)return;wrap.innerHTML=MANAGER_ACCENT_PRESETS.map(hex=>`<button type="button" class="accent-swatch" role="radio" data-accent-value="${hex}" style="background:${hex}" aria-label="${hex}" aria-checked="false"></button>`).join('');wrap.querySelectorAll('.accent-swatch').forEach(btn=>btn.onclick=()=>saveManagerAccent(btn.dataset.accentValue));const custom=document.getElementById('accentCustom');if(custom)custom.onchange=()=>saveManagerAccent(custom.value);}
 async function initManagerAccent(){initManagerAccentControls();let stored=MANAGER_ACCENT_DEFAULT;try{stored=localStorage.getItem('guidepay-accent')||MANAGER_ACCENT_DEFAULT}catch{}applyManagerAccent(stored);try{const r=await fetch('/api/preferences',{credentials:'same-origin'});if(r.ok){const d=await r.json();applyManagerAccent(d.preferences?.accent)}}catch(e){/* server preference unavailable - the local choice still applies on this device */}}
-initManagerTextSize();
 document.getElementById('modalBackdrop').addEventListener('click',e=>{if(e.target.id==='modalBackdrop')closeModal()});
 document.getElementById('drawerClose').addEventListener('click',()=>closeDrawer());document.getElementById('drawerBackdrop').addEventListener('click',()=>closeDrawer());
 document.addEventListener('keydown',event=>{const drawer=document.getElementById('drawer');if(event.key!=='Tab'||drawer.hidden||!document.getElementById('modalBackdrop').hidden)return;const items=Array.from(drawer.querySelectorAll('button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex="0"]')).filter(el=>el.getClientRects().length),first=items[0],last=items.at(-1);if(!first)return;if(event.shiftKey&&(document.activeElement===first||!drawer.contains(document.activeElement))){event.preventDefault();last.focus();}else if(!event.shiftKey&&(document.activeElement===last||!drawer.contains(document.activeElement))){event.preventDefault();first.focus();}});
@@ -5470,11 +5513,9 @@ document.querySelectorAll('[data-notice-filter]').forEach(b=>b.addEventListener(
 
 initializeManagerDateDefaults();
 applyTranslations();
-initNotifications();
-initManagerAccent();
 // Managers load the Manager Today summary on page init; leaders have no Work
 // Board permission, so only their session is resolved and the summary is skipped.
-initManagerSession().then(()=>{loadTodayShifts();loadHomeReviewQueue();hydrateManagerTours();hydrateManagerShifts(managerShiftKey());renderManagerRequests();if(managerSessionRole==='manager')loadPayroll();if(managerSessionRole!=='leader'&&managerCan('workboard'))loadManagerWorkSummary();});
+initManagerSession().then(()=>{if(!managerSessionRole)return;initNotifications();initManagerTextSize();initManagerAccent();hydrateManagerTours();hydrateManagerShifts(managerShiftKey());renderManagerRequests();if(managerSessionRole==='manager')loadPayroll();if(managerSessionRole!=='leader'&&managerCan('workboard'))loadManagerWorkSummary();});
   
 window.addEventListener('storage',e=>{if(e.key===SHIFT_REQUESTS_KEY){guideShiftRequests=loadManagerShiftRequests();renderManagerShiftBoard();}});
 let managerObservedTodayKey=managerTokyoTodayKey();

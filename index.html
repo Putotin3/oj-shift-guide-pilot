@@ -1253,7 +1253,7 @@ const pages={home:['home','pageHomeSub'],calendar:['monthTours','pageCalendarSub
 let guideSidebarReturnFocus=null;
  function setGuideSidebarOpen(open){const sidebar=document.getElementById('sidebar'),button=document.getElementById('menuBtn'),backdrop=document.getElementById('sidebarBackdrop');if(!sidebar||!button||!backdrop)return;sidebar.classList.toggle('open',open);backdrop.hidden=!open;backdrop.setAttribute('aria-hidden',String(!open));button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',t(open?'closeMenu':'openMenu'));if(open){guideSidebarReturnFocus=document.activeElement;document.getElementById('sidebarClose')?.focus();}else if(guideSidebarReturnFocus?.isConnected){guideSidebarReturnFocus.focus();guideSidebarReturnFocus=null;}}
  function closeGuideSidebar(){setGuideSidebarOpen(false);}
- function setActive(id){active=id;document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===id||v.dataset.viewId===id));document.querySelectorAll('.nav [data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===id));document.getElementById('pageTitle').textContent=t(pages[id][0]);document.getElementById('pageSub').textContent=t(pages[id][1]);closeGuideSidebar();if(id==='home'){refreshGuideHome();}if(id==='shifts')loadGuideOwnMonth();if(id==='training')loadMyTraining();if(id==='notices')loadGuideNotices();if(id==='transport')loadTransportationClaims();if(id==='activity')loadActivity();if(id==='tourReports')loadTourReports();if(id==='reviews')loadReviewCycles();if(id==='materials')loadGuideMaterials();window.scrollTo({top:0,behavior:'smooth'});}
+ function setActive(id){active=id;document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===id||v.dataset.viewId===id));document.querySelectorAll('.nav [data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===id));document.getElementById('pageTitle').textContent=t(pages[id][0]);document.getElementById('pageSub').textContent=t(pages[id][1]);closeGuideSidebar();if(id==='home'){refreshGuideHome();}if(id==='staff')loadGuideScheduleDay(dateKey(staffDate.getFullYear(),staffDate.getMonth(),staffDate.getDate()));if(id==='shifts')loadGuideOwnMonth();if(id==='training')loadMyTraining();if(id==='notices')loadGuideNotices();if(id==='transport')loadTransportationClaims();if(id==='activity')loadActivity();if(id==='tourReports')loadTourReports();if(id==='reviews')loadReviewCycles();if(id==='materials')loadGuideMaterials();window.scrollTo({top:0,behavior:'smooth'});}
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setActive(b.dataset.view));
 document.getElementById('menuBtn').setAttribute('aria-expanded','false');document.getElementById('menuBtn').setAttribute('aria-controls','sidebar');document.getElementById('menuBtn').onclick=()=>setGuideSidebarOpen(!document.getElementById('sidebar').classList.contains('open'));document.getElementById('sidebarClose').onclick=closeGuideSidebar;document.getElementById('sidebarBackdrop').onclick=closeGuideSidebar;document.addEventListener('keydown',event=>{if(event.key==='Escape'&&document.getElementById('sidebar').classList.contains('open')&&document.getElementById('activityModalBg')?.hidden&&document.getElementById('reviewModalBg')?.hidden&&document.getElementById('modalBg')?.hidden&&document.getElementById('drawerBg')?.hidden)closeGuideSidebar();});
 function setLang(v){lang=v;localStorage.setItem('guidepay-language',v);translate();toast(t('languageChanged'));}
@@ -1780,7 +1780,7 @@ function dismissNotificationToast(el){if(!el?.isConnected)return;el.remove();con
 function showNotificationToast(n){const item=document.createElement('button');item.type='button';item.className='toast-item'+(n.priority==='high'?' high':'');item.innerHTML=`<strong>${escapeNotification(notificationText(n,'title'))}</strong><span>${escapeNotification(notificationText(n,'body'))}</span>`;item.onclick=()=>{dismissNotificationToast(item);openNotification(Number(n.id))};notificationToastStack().appendChild(item);setTimeout(()=>dismissNotificationToast(item),8000)}
 async function ackNotificationsShown(ids){for(const id of ids){try{await fetch(`/api/notifications/${id}/shown`,{method:'PATCH',credentials:'same-origin',headers:{'X-CSRF-Token':notificationCsrf}})}catch(e){}}}
 async function pollNotificationToasts(){try{const r=await fetch('/api/notifications/toasts?limit=10',{credentials:'same-origin'});if(!r.ok)return;const data=await r.json(),fresh=(data.notifications||[]).filter(n=>!shownToastIds.has(Number(n.id)));if(!fresh.length)return;fresh.forEach(n=>shownToastIds.add(Number(n.id)));if(fresh.length>3){const group=document.createElement('button');group.type='button';group.className='toast-item group';group.textContent=lang==='ja'?`新しい通知 ${fresh.length}件`:`${fresh.length} new notifications`;group.onclick=()=>{dismissNotificationToast(group);document.getElementById('notificationPanel').hidden=false;loadNotifications()};notificationToastStack().appendChild(group);setTimeout(()=>dismissNotificationToast(group),8000)}else fresh.forEach(showNotificationToast);ackNotificationsShown(fresh.map(n=>Number(n.id)));}catch(e){}}
-async function initNotifications(){try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(!r.ok)return;const me=await r.json();notificationCsrf=me.csrfToken||'';await loadNotifications();await pollNotificationToasts();notificationTimer=setInterval(async()=>{await loadNotifications();pollNotificationToasts()},30000)}catch(e){}}
+async function initNotifications(me){try{if(!me)return;notificationCsrf=me.csrfToken||'';await loadNotifications();await pollNotificationToasts();notificationTimer=setInterval(async()=>{await loadNotifications();pollNotificationToasts()},30000)}catch(e){}}
 async function openNotification(id){const n=notificationRows.find(x=>x.id===id);if(!n)return;if(!n.read&&notificationCsrf){try{const response=await fetch(`/api/notifications/${id}/read`,{method:'PATCH',credentials:'same-origin',headers:{'X-CSRF-Token':notificationCsrf}});if(response.ok){n.read=true;if(notificationUnreadCount!==null)notificationUnreadCount=Math.max(0,notificationUnreadCount-1);renderNotifications()}}catch(e){}}document.getElementById('notificationPanel').hidden=true;if(n.relatedType==='tour'||n.relatedType==='schedule_period')setActive('calendar');else if(n.relatedType==='shift')setActive('staff');else if(n.relatedType==='notice')setActive('home');else if(n.relatedType==='guide_level_history')setActive('training');else if(n.relatedType==='transportation_claim')setActive('transport');}
 async function markAllNotifications(){if(!notificationCsrf)return;try{const response=await fetch('/api/notifications/read-all',{method:'POST',credentials:'same-origin',headers:{'X-CSRF-Token':notificationCsrf}});if(response.ok){notificationRows.forEach(n=>n.read=true);notificationUnreadCount=0;renderNotifications()}}catch(e){}}
 document.getElementById('notificationBtn').onclick=e=>{e.stopPropagation();const p=document.getElementById('notificationPanel');p.hidden=!p.hidden;if(!p.hidden)loadNotifications()};document.getElementById('notificationPanel').onclick=e=>e.stopPropagation();document.getElementById('notificationReadAll').onclick=markAllNotifications;document.addEventListener('click',()=>{document.getElementById('notificationPanel').hidden=true});
@@ -2459,13 +2459,15 @@ function matchOwnStaffRecord(rows){return (Array.isArray(rows)?rows:[]).find(x=>
 async function resolveAuthenticatedStaffRecord(){try{const d=await fetchGuideJson('/api/schedule/staff');currentStaffRecord=matchOwnStaffRecord(d.staff);guidePhotoByName.clear();for(const row of (Array.isArray(d.staff)?d.staff:[])){if(row&&row.userId!==null&&row.photoUrl)guidePhotoByName.set(row.displayName,row.photoUrl);}hydrateGuideAvatarPhotos(document);}catch(e){/* staff seam unavailable - identity stays auth-only */}}
 async function loadAuthenticatedScheduleData(){
  if(currentUserId===null)return;
+ const staff=resolveAuthenticatedStaffRecord();
  let ownShifts=null;
  try{
-  const from=guideBusinessTodayKey().slice(0,7)+'-01';const end=new Date(guideAppToday());end.setDate(end.getDate()+365);const to=requestDateKey(end.getFullYear(),end.getMonth(),end.getDate());const d=await fetchGuideJson('/api/schedule/shifts?from='+from+'&to='+to+'&includeEnded=1');
-  const rows=Array.isArray(d.shifts)?d.shifts:[];
+  const today=guideAppToday(),y=today.getFullYear(),m=today.getMonth(),from=requestDateKey(y,m,1),to=requestDateKey(y,m,new Date(y,m+1,0).getDate()),next=requestDateKey(y,m+1,1);
+  const [d,upcoming]=await Promise.all([fetchGuideJson('/api/schedule/shifts?from='+from+'&to='+to+'&includeEnded=1'),fetchGuideJson('/api/schedule/shifts?from='+next+'&next=1')]);
+  const rows=[...(Array.isArray(d.shifts)?d.shifts:[]),...(Array.isArray(upcoming.shifts)?upcoming.shifts:[])];
   ownShifts=rows.filter(sh=>sh&&sh.userId!==null&&Number(sh.userId)===currentUserId);
  }catch(e){/* shifts seam unavailable */}
- await resolveAuthenticatedStaffRecord();
+ await staff;
  if(ownShifts===null&&!currentStaffRecord){guideHomeScheduleLoadState='error';return;} // API unavailable -> keep fixture fallback
  purgeFixtureIdentityRows();
  if(ownShifts!==null){shifts.splice(0,shifts.length);for(let i=teamShifts.length-1;i>=0;i--){if(teamShifts[i].name===currentUser)teamShifts.splice(i,1);}guideHomeScheduleLoadState='ready';guideOwnMonthStates.set(guideBusinessTodayKey().slice(0,7),'ready');}else{guideHomeScheduleLoadState='error';}
@@ -2477,6 +2479,7 @@ async function loadAuthenticatedScheduleData(){
 }
 let guideAuthenticatedName='';
 async function initGuideSession(){
+ let identity;
  try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(!r.ok)return;const me=await r.json();guideCsrfToken=me.csrfToken||'';const dn=me.displayName||'';const role=me.role||'';if(dn){
   // Update the mutable identity FIRST so every own-record lookup uses the
   // authenticated user; only then refresh labels and reload schedule data.
@@ -2485,33 +2488,27 @@ async function initGuideSession(){
   currentUser=dn;
   guideServerPhotoUrl=me.photoUrl||null;
   guideShiftRequests=[];
-  await loadGuideShiftRequests().catch(()=>{guideShiftRequests=[];renderAvailabilityRequests();});
-  await loadAuthenticatedScheduleData();await loadGuideScheduleDay(dateKey(staffDate.getFullYear(),staffDate.getMonth(),staffDate.getDate()));await loadActivityQuarter();
-  const nameEl=document.getElementById('sidebarDisplayName');if(nameEl)nameEl.textContent=currentUser;const avatarEl=document.getElementById('sidebarAvatar');if(avatarEl)avatarEl.textContent=currentUser.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase(); const homeName=document.getElementById('homeProfileName');if(homeName)homeName.textContent=currentUser;const homeAvatar=document.getElementById('homeProfileAvatar');if(homeAvatar)homeAvatar.textContent=currentUser.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase();}const roleKey=role==='training_guide'?'trainingGuideRole':role==='leader'?'leader':'regularGuide';for(const id of ['sidebarRoleLabel','homeProfileRole']){const roleEl=document.getElementById(id);if(roleEl){roleEl.dataset.t=roleKey;roleEl.textContent=t(roleKey);}}document.getElementById('sidebarLogout').style.display='';translate();}catch(e){/* unauthenticated or API unavailable -> fixture fallback stays outside the live schedule panels */guideHomeScheduleLoadState='error';renderDashboard();}
+  const nameEl=document.getElementById('sidebarDisplayName');if(nameEl)nameEl.textContent=currentUser;const avatarEl=document.getElementById('sidebarAvatar');if(avatarEl)avatarEl.textContent=currentUser.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase(); const homeName=document.getElementById('homeProfileName');if(homeName)homeName.textContent=currentUser;const homeAvatar=document.getElementById('homeProfileAvatar');if(homeAvatar)homeAvatar.textContent=currentUser.split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase();}const roleKey=role==='training_guide'?'trainingGuideRole':role==='leader'?'leader':'regularGuide';for(const id of ['sidebarRoleLabel','homeProfileRole']){const roleEl=document.getElementById(id);if(roleEl){roleEl.dataset.t=roleKey;roleEl.textContent=t(roleKey);}}document.getElementById('sidebarLogout').style.display='';translate();identity=me;}catch(e){/* unauthenticated or API unavailable -> fixture fallback stays outside the live schedule panels */guideHomeScheduleLoadState='error';renderDashboard();}
  document.getElementById('sidebarLogout').onclick=async()=>{try{const r=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':guideCsrfToken}});if(r.ok){location.href='/login';}else{toast(t('logoutFailed'));}}catch(e){toast(t('logoutFailed'));}};
+ return identity;
 }
 
 translate();
 document.getElementById('tourReportsRefresh')?.addEventListener('click',loadTourReports);
 (async()=>{
- // Resolve the authenticated identity before rendering own records, then load
- // server-owned data. translate() inside initGuideSession re-renders everything.
- await initGuideSession();
- await Promise.all([initGuideDisplayPreferences(),loadCompanyBranding()]);
- await loadMyTraining();
+ // Render identity as soon as authorization resolves. Optional panels do not
+ // hold up the visible schedule, and all reads start after authentication.
+ const me=await initGuideSession();
+ if(!me)return;
+ const schedule=Promise.all([loadAuthenticatedScheduleData(),loadGuideTours()]).then(()=>{renderDashboard();renderCurrentShiftBanner();renderShifts();});
+ schedule.then(()=>setTimeout(()=>{Promise.allSettled([initGuideDisplayPreferences(),loadCompanyBranding(),loadMyTraining(),loadActivityQuarter(),loadGuideShiftRequests(),loadGuideHomeReviews().then(renderDashboard),loadManagerNotices(),refreshGuideNoticeBadge(),loadTourReportLink(),initNotifications(me)]);},0));
    let guideObservedTodayKey=tokyoTodayKey();
    setInterval(()=>{const today=tokyoTodayKey();if(today===guideObservedTodayKey){renderNextShift();return;}const previous=guideObservedTodayKey;guideObservedTodayKey=today;const viewed=dateKey(staffDate.getFullYear(),staffDate.getMonth(),staffDate.getDate());if(viewed===previous){staffDate=guideLocalDateFromKey(today);renderStaffBoard();loadGuideScheduleDay(today);}refreshGuideHome();renderCurrentShiftBanner();renderCalendar();},60000);
   const requestedView=new URLSearchParams(location.search).get('view')||location.hash.slice(1);
+ await schedule;
   if(requestedView&&pages[requestedView])setActive(requestedView);
 translate('afterIdentity');
- await loadGuideTours();
- await loadGuideOwnMonth();await loadGuideHomeReviews();renderDashboard();
- loadGuideShiftRequests().catch(()=>{});
 })();
-loadManagerNotices();
-refreshGuideNoticeBadge();
-loadTourReportLink();
-initNotifications();
 
 
 

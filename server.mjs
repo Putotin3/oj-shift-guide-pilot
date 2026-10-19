@@ -3,6 +3,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, unlinkS
 import { join, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPostgresDatabaseFromEnv } from './lib/postgres-database.mjs';
+import { startSessionMaintenance } from './lib/session-maintenance.mjs';
 import { mapAsync, forEachAsync, filterAsync, someAsync, findAsync } from './lib/async-collections.mjs';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { loadBokunConfig, bokunPublicConfig, createBokunTransport, applyBokunEvents, isValidBokunProductId } from './lib/bokun.mjs';
@@ -2955,7 +2956,7 @@ async function shiftTasks(shiftId) {
   return (await db.prepare(`SELECT id,task_date taskDate,start_time startTime,end_time endTime,task_type taskType,title,note,status,version
     FROM tasks WHERE shift_id=? AND status='scheduled' ORDER BY start_time,id`).all(shiftId));
 }
-async function serializeShift(row) {
+async function serializeShift(row, tasks) {
   if(!row)return null;
   const publishedAt=row.schedule_published_at||null;
   const postPublish=Boolean(publishedAt && (Date.parse(row.created_at)>Date.parse(publishedAt) || Date.parse(row.updated_at)>Date.parse(publishedAt)));
@@ -2966,9 +2967,30 @@ async function serializeShift(row) {
     workDate:row.work_date, startTime:row.start_time, endTime:row.end_time,
     locationMode:row.location_mode, note:row.note||'', status:row.status, version:Number(row.version),
     schedulePeriodId:row.schedule_period_id?Number(row.schedule_period_id):null,scheduleStatus:row.schedule_status||null,
-    isPostPublishChange:postPublish,updatedAt:row.updated_at, tasks:(await shiftTasks(Number(row.id))),
+    isPostPublishChange:postPublish,updatedAt:row.updated_at, tasks:tasks===undefined?(await shiftTasks(Number(row.id))):tasks,
     actualEndAt:row.actual_end_at||null,actualEndBy:row.actual_end_by===null||row.actual_end_by===undefined?null:Number(row.actual_end_by)
   };
+}
+// Only batch rows already selected by the authorized route. Keep parameter
+// counts bounded for both SQLite and PostgreSQL; never parallelize write loops.
+function scheduleRowGroups(rows) {
+  const groups=new Map();
+  for(const row of rows){const key=Number(row.company_id);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
+  return groups;
+}
+async function serializeShifts(rows) {
+  const tasksByShift=new Map();
+  for(const [companyId,group] of scheduleRowGroups(rows)) {
+    const ids=[...new Set(group.map(row=>Number(row.id)))];
+    for(let offset=0;offset<ids.length;offset+=400) {
+      const batch=ids.slice(offset,offset+400);
+      const tasks=await db.prepare(`SELECT t.shift_id,t.id,t.task_date taskDate,t.start_time startTime,t.end_time endTime,t.task_type taskType,t.title,t.note,t.status,t.version
+        FROM tasks t JOIN shifts sh ON sh.id=t.shift_id AND sh.company_id=t.company_id
+        WHERE sh.company_id=? AND t.shift_id IN (${batch.map(()=>'?').join(',')}) AND t.status='scheduled' ORDER BY t.start_time,t.id`).all(companyId,...batch);
+      for(const {shift_id,...task} of tasks){const id=Number(shift_id);if(!tasksByShift.has(id))tasksByShift.set(id,[]);tasksByShift.get(id).push(task);}
+    }
+  }
+  return mapAsync(rows,row=>serializeShift(row,tasksByShift.get(Number(row.id))||[]));
 }
 async function getShiftById(companyId, shiftId) {
   return (await db.prepare(`SELECT sh.*,COALESCE(u.display_name,srst.display_name) display_name,COALESCE(u.role,srst.role) role,sp.status schedule_status,sp.published_at schedule_published_at
@@ -3014,14 +3036,14 @@ async function tourAssignments(tourId,companyId) {
     LEFT JOIN tour_assignment_reports tar ON tar.tour_assignment_id=ta.id
     WHERE ta.tour_id=? ORDER BY u.display_name`).all(companyId,tourId)), async row=>({...row,photoUrl:(await profilePhotoReference(row.userId,row.companyId))})));
 }
-async function serializeTour(row) {
+async function serializeTour(row, related) {
   if(!row)return null;
-  const assignments=(await tourAssignments(Number(row.id),Number(row.company_id)));
+  const assignments=related?related.assignments:(await tourAssignments(Number(row.id),Number(row.company_id)));
   const lastAssignment=assignments.slice().sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
-  const configuredType=row.tour_type_config_id===null?null:(await db.prepare('SELECT key,display_color FROM tour_type_configs WHERE company_id=? AND id=?').get(row.company_id,row.tour_type_config_id));
+  const configuredType=related?related.configuredType:row.tour_type_config_id===null?null:(await db.prepare('SELECT key,display_color FROM tour_type_configs WHERE company_id=? AND id=?').get(row.company_id,row.tour_type_config_id));
   return {
     id:Number(row.id), source:row.source, sourceMarker:row.entry_source==='offline'?'manual/offline':row.source, externalId:row.external_id||null,
-    title:row.title, tourType:configuredType?.key||row.tour_type||'other', tourTypeId:row.tour_type_config_id===null?null:Number(row.tour_type_config_id), displayColor:(configuredType?.display_color||(await db.prepare('SELECT display_color FROM tour_type_configs WHERE company_id=? AND key=?').get(row.company_id,row.tour_type||'other'))?.display_color||'#64748b'), tourDate:row.tour_date,
+    title:row.title, tourType:configuredType?.key||row.tour_type||'other', tourTypeId:row.tour_type_config_id===null?null:Number(row.tour_type_config_id), displayColor:(configuredType?.display_color||(related?related.fallbackType:(await db.prepare('SELECT display_color FROM tour_type_configs WHERE company_id=? AND key=?').get(row.company_id,row.tour_type||'other')))?.display_color||'#64748b'), tourDate:row.tour_date,
     startTime:row.start_time, endTime:row.end_time, guestCount:Number(row.guest_count||0),
     meetingPoint:row.meeting_point||'', location:row.meeting_point||'', status:row.status, archived:Boolean(row.archived_at), archivedAt:row.archived_at||null, note:row.note||'', version:Number(row.version),
     schedulePeriodId:row.schedule_period_id?Number(row.schedule_period_id):null,scheduleStatus:row.schedule_status||null,
@@ -3030,6 +3052,33 @@ async function serializeTour(row) {
     assignedBy:lastAssignment?.assignedBy||row.updated_by_name||row.created_by_name||'', assignments,
     guideNames:assignments.map(a=>a.displayName)
   };
+}
+async function serializeTours(rows) {
+  const relatedByTour=new Map();
+  for(const [companyId,group] of scheduleRowGroups(rows)) {
+    const types=await db.prepare('SELECT id,key,display_color FROM tour_type_configs WHERE company_id=?').all(companyId);
+    const typesById=new Map(types.map(type=>[Number(type.id),type]));
+    const typesByKey=new Map(types.map(type=>[type.key,type]));
+    for(const row of group)relatedByTour.set(Number(row.id),{assignments:[],configuredType:row.tour_type_config_id===null?null:typesById.get(Number(row.tour_type_config_id)),fallbackType:typesByKey.get(row.tour_type||'other')});
+    const ids=[...new Set(group.map(row=>Number(row.id)))];
+    for(let offset=0;offset<ids.length;offset+=400) {
+      const batch=ids.slice(offset,offset+400);
+      const assignments=await db.prepare(`SELECT ta.tour_id,ta.id,ta.user_id userId,u.display_name displayName,u.role,tr.company_id companyId,
+          ab.display_name assignedBy,ta.assigned_at assignedAt,ta.updated_at updatedAt,
+          COALESCE(tar.status,'not_started') reportStatus,tar.opened_at reportOpenedAt,tar.submitted_at reportSubmittedAt,
+          f.id photoFileId
+        FROM tour_assignments ta
+        JOIN tours tr ON tr.id=ta.tour_id AND tr.company_id=?
+        JOIN users u ON u.id=ta.user_id AND u.company_id=tr.company_id
+        LEFT JOIN users ab ON ab.id=ta.assigned_by
+        LEFT JOIN tour_assignment_reports tar ON tar.tour_assignment_id=ta.id
+        LEFT JOIN staff_profiles p ON p.user_id=u.id AND p.company_id=tr.company_id
+        LEFT JOIN files f ON f.id=p.photo_file_id AND f.company_id=tr.company_id AND f.purpose=?
+        WHERE ta.tour_id IN (${batch.map(()=>'?').join(',')}) ORDER BY u.display_name`).all(companyId,PROFILE_PHOTO_PURPOSE,...batch);
+      for(const {tour_id,photoFileId,...assignment} of assignments)relatedByTour.get(Number(tour_id)).assignments.push({...assignment,photoUrl:photoFileId?`/api/profile/photos/${Number(assignment.userId)}?v=${Number(photoFileId)}`:null});
+    }
+  }
+  return mapAsync(rows,row=>serializeTour(row,relatedByTour.get(Number(row.id))));
 }
 async function normalizeGuideNames(companyId,names) {
   if(names===undefined)return undefined;
@@ -3167,7 +3216,6 @@ const server = http.createServer((req,res)=>db.withRequest(async()=>{
         return json(res,503,{ok:false,database:'unavailable'});
       }
     }
-    (await db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now()));
      if (req.method==='GET' && path==='/favicon.svg') { securityHeaders(res); res.statusCode=200; res.setHeader('Content-Type','image/svg+xml'); res.setHeader('Cache-Control','public, max-age=3600'); return res.end(readFileSync(join(__dirname,'favicon.svg'))); }
 
     if (req.method==='GET' && (path==='/login' || path==='/login.html')) {
@@ -5542,11 +5590,14 @@ return json(res,response.statusCode,response.body);
       const includeEnded=url.searchParams.get('includeEnded')==='1';
       if(!includeEnded)where.push('sh.actual_end_at IS NULL');
       if(!hasPermission(s,'schedule:view_all')){where.push('sh.user_id=?');where.push("sp.status='published'");args.push(s.id);}
+      // Home needs only the next own shift beyond its visible month, even for leaders.
+      const next=url.searchParams.get('next')==='1';
+      if(next){where.push('sh.user_id=?');args.push(s.id);}
       if(from){where.push('sh.work_date>=?');args.push(from);} if(to){where.push('sh.work_date<=?');args.push(to);}
       const rows=(await db.prepare(`SELECT sh.*,COALESCE(u.display_name,srst.display_name) display_name,COALESCE(u.role,srst.role) role,sp.status schedule_status,sp.published_at schedule_published_at
         FROM shifts sh LEFT JOIN users u ON u.id=sh.user_id LEFT JOIN staff_records srst ON srst.id=sh.staff_id LEFT JOIN schedule_periods sp ON sp.id=sh.schedule_period_id
-        WHERE ${where.join(' AND ')} ORDER BY sh.work_date,sh.start_time,display_name`).all(...args));
-      return json(res,200,{shifts:(await mapAsync(rows, serializeShift))});
+        WHERE ${where.join(' AND ')} ORDER BY sh.work_date,sh.start_time,display_name,sh.id${next?' LIMIT 1':''}`).all(...args));
+      return json(res,200,{shifts:(await serializeShifts(rows))});
     }
     if (req.method==='PUT' && path==='/api/schedule/shifts') {
       const s=(await requirePermission(req,res,'schedule:edit_all')); if(!s||!requireCsrf(req,res,s))return;
@@ -5670,7 +5721,7 @@ return json(res,response.statusCode,response.body);
         FROM tours tr LEFT JOIN users creator ON creator.id=tr.created_by LEFT JOIN users updater ON updater.id=tr.updated_by
         LEFT JOIN schedule_periods sp ON sp.id=tr.schedule_period_id
         WHERE ${where.join(' AND ')} ORDER BY tr.tour_date,tr.start_time,tr.id`).all(...args));
-      return json(res,200,{tours:(await mapAsync(rows, serializeTour))});
+      return json(res,200,{tours:(await serializeTours(rows))});
     }
     if (req.method==='POST' && path==='/api/tours') {
       const s=(await requirePermission(req,res,'tours:assign')); if(!s||!requireCsrf(req,res,s))return;
@@ -5755,7 +5806,8 @@ return json(res,response.statusCode,response.body);
          FROM tour_assignments ta JOIN tours t ON t.id=ta.tour_id LEFT JOIN schedule_periods sp ON sp.id=t.schedule_period_id LEFT JOIN tour_assignment_reports r ON r.tour_assignment_id=ta.id
          WHERE t.company_id=? AND ta.user_id=? AND t.status='completed' AND t.archived_at IS NULL AND (sp.status='published' OR sp.status IS NULL OR t.status='completed')
          ORDER BY CASE COALESCE(r.status,'not_started') WHEN 'not_started' THEN 0 WHEN 'opened' THEN 1 ELSE 2 END,t.tour_date DESC,t.start_time DESC,t.id DESC`).all(s.company_id,s.id));
-       return json(res,200,{reports:(await mapAsync(rows, async row=>({assignmentId:Number(row.assignment_id),status:row.report_status,openedAt:row.report_opened_at||null,submittedAt:row.report_submitted_at||null,updatedAt:row.report_updated_at||null,tour:(await serializeTour(row))})))});
+       const tours=await serializeTours(rows);
+       return json(res,200,{reports:rows.map((row,index)=>({assignmentId:Number(row.assignment_id),status:row.report_status,openedAt:row.report_opened_at||null,submittedAt:row.report_submitted_at||null,updatedAt:row.report_updated_at||null,tour:tours[index]}))});
      }
 
      if (req.method==='GET' && path==='/api/admin/guide-activity') {
@@ -6494,7 +6546,9 @@ server.on('error',error=>{
 });
 
 await privateStorage.assertPrivateBucket();
+let sessionMaintenance;
 server.listen(PORT,process.env.GUIDEPAY_BIND_HOST||'127.0.0.1',async ()=>{
+  sessionMaintenance=startSessionMaintenance(db,{onError:()=>operationalLog('error','session_cleanup_failed',{category:'database_error'})});
   const status=(await databaseStatus(DEFAULT_COMPANY_ID));
   operationalLog('info','migration_result',{category:'complete',schemaVersion:status.schemaVersion,integrity:status.integrity});
   operationalLog('info','server_started',{category:'http',schemaVersion:status.schemaVersion,integrity:status.integrity});
@@ -6507,7 +6561,7 @@ function gracefulShutdown(signal){
   operationalLog('info','server_shutdown_started',{category:'signal',signal});
    server.close(async error=>{
     if(error)operationalLog('error','server_shutdown_failed',{category:errorCategory(error),signal});
-    try{(await db.close());}catch(error){operationalLog('error','database_close_failed',{category:errorCategory(error),signal});}
+    try{await sessionMaintenance?.stop();(await db.close());}catch(error){operationalLog('error','database_close_failed',{category:errorCategory(error),signal});}
     operationalLog('info','server_stopped',{category:'graceful',signal});
     process.exit(error?1:0);
   });

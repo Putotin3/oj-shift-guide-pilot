@@ -27,10 +27,16 @@ node --env-file=/path/to/private-runtime.env server.mjs
 The default local address is http://127.0.0.1:4173/login; the separate pilot configuration
 uses port 4174. The operator must provide a previously migrated/imported database and
 private Storage bucket. Startup refuses mismatched migration history and unsafe fixtures.
-This runtime package deliberately omits operator migration tools and tests. Import/setup
+This runtime package omits operator migration tools and the historical test suite. Import/setup
 must be completed outside the application host. The current source passed the recorded
 337-check migration suite: 334 passed, zero failed, three live-adapter skips previously
 covered by a separate 17-pass run. These counts are not rendered browser acceptance.
+
+Focused performance regressions are now included in `tests/`. With Node 24.21 or
+a supported newer Node 24 release, run `npm ci --ignore-scripts` and `npm test`.
+The tests use synthetic SQLite fixtures and an embedded PostgreSQL engine;
+they need no runtime credentials or hosted services. See `PERFORMANCE_REVIEW.md`
+for the patch scope, measurements, limitations and review steps.
 
 ## Render Free
 

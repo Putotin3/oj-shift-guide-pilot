@@ -7,8 +7,13 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "test:supabase": "node --test tests/supabase-*.test.mjs"
+    "test:supabase": "node --test tests/supabase-*.test.mjs",
+    "test:postgres": "node --test tests/postgres-performance.test.mjs"
   },
   "dependencies": { "pg": "8.23.1" },
-  "devDependencies": { "acorn": "8.19.0" }
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.10",
+    "acorn": "8.19.0",
+    "playwright-core": "1.64.1"
+  }
 }
