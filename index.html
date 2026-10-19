@@ -2914,5 +2914,15 @@ html[data-theme] .day-shift{background:var(--blueSoft);color:var(--ink);border:1
 .photo-pan-controls,.photo-crop-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}.photo-crop-dialog button{min-width:44px;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface2,#f1f5f9);color:var(--ink);font:inherit}
 .photo-crop-actions{justify-content:flex-end}.photo-crop-actions .primary{background:var(--blue);color:#fff}.photo-crop-dialog button:disabled{opacity:.55}#photoCropStatus{min-height:21px}
 </style>
+<style>
+/* Long comparison headings wrap inside their own column at readable sizes. */
+.compare-table thead th:not(:first-child),html[data-text-size] .compare-table thead th{white-space:normal;overflow-wrap:anywhere;line-height:1.4;font-size:calc(12px * var(--visual-scale,1))}
+@media(max-width:1000px){
+  .compare-table th:first-child,.compare-table td:first-child{width:36%}
+  .compare-table th:nth-child(2),.compare-table td:nth-child(2){width:18%}
+  .compare-table th:nth-child(3),.compare-table td:nth-child(3){width:28%}
+  .compare-table th:nth-child(4),.compare-table td:nth-child(4){width:18%}
+}
+</style>
 </body>
 </html>

@@ -5965,5 +5965,12 @@ html[data-text-size] .tc-swatch{width:32px;height:32px;min-height:32px!important
   .sidebar-close{position:sticky;top:0;z-index:1;background:var(--nav)}
 }
 </style>
+<style>
+/* Team comparison remains readable when translated labels or names wrap. */
+.activity-ranking-head,.activity-ranking-top,.activity-ranking-item{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.activity-ranking-top,.activity-ranking-item{flex-wrap:wrap;white-space:normal}
+.activity-ranking-top strong{min-width:0;overflow-wrap:anywhere}
+@media(max-width:1000px){.activity-ranking-head strong,.activity-ranking-average,.activity-ranking-top span{font-size:calc(12px * var(--visual-scale,1));line-height:1.4}}
+</style>
 </body>
 </html>

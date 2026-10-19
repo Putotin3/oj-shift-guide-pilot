@@ -1,8 +1,9 @@
-# Pending UI corrections — do not publish
+# UI corrections for the approved release
 
-These local corrections follow the unpublished leader-eligibility commit
-`38a15b933786ee92a5506c208d1ecaceb1201e99`. The user is still collecting bugs;
-push and deployment are explicitly on hold.
+These corrections follow the leader-eligibility commit
+`38a15b933786ee92a5506c208d1ecaceb1201e99`. The user explicitly approved the
+combined leader, navigation, photo and comparison corrections with “Fix those
+and go live”. Current live commit `a468bf2` remains the rollback reference.
 
 ## Mobile navigation branding
 
@@ -65,5 +66,23 @@ Unit tests cover old-avatar callbacks, stale identity reads, out-of-order decode
 cancellation and bounded crop geometry. Screenshots: `../photo-evidence/`.
 
 The user subsequently approved the complete batch with “Fix those and go live”.
-Release remains dependent on completing the comparison correction and combined
-tests; no production business photo will be changed as a test.
+No production business photo will be changed as a test.
+
+## Comparison headings on narrow screens
+
+The guide's fixed-width numeric columns inherited `white-space: nowrap`, so the
+full “JOINER average” heading painted into its neighbor. Headers now wrap within
+their own cells at a readable 12px base size with existing text scaling. Narrow
+layouts allocate more width to the long middle label; all four column meanings,
+row headers and values remain intact. No values are truncated or hidden.
+
+The manager view uses a flexible team-comparison panel rather than the same
+table. Long names could still overflow its top-result row and rank chips; those
+now wrap within the panel. Headings remain readable under text scaling.
+
+Actual-page browser regressions cover both views at 320, 360, 620 and 844px,
+English/Japanese and normal/extra-large text (32 combinations). Both tests fail
+before the fix and pass afterward, checking text bounds, panel bounds and exact
+preserved values. Before/after screenshots and measurements are in
+`../comparison-evidence/`; output is in `../comparison-before.txt` and
+`../comparison-after.txt`.
