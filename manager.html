@@ -5165,7 +5165,7 @@ if(wbDetailEditBtn)wbDetailEditBtn.addEventListener('click',()=>{const item=work
 // --- end manager work board ---
 
 let managerSidebarReturnFocus=null;
-function setManagerSidebarOpen(open){const sidebar=document.getElementById('sidebar'),button=document.getElementById('menuToggle'),backdrop=document.getElementById('sidebarBackdrop');if(!sidebar||!button||!backdrop)return;sidebar.classList.toggle('open',open);backdrop.hidden=!open;backdrop.setAttribute('aria-hidden',String(!open));button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',t(open?'closeMenu':'openMenu'));if(open){managerSidebarReturnFocus=document.activeElement;document.getElementById('sidebarClose')?.focus();if(window.matchMedia('(max-width:800px)').matches)document.body.style.overflow='hidden';}else{document.body.style.overflow='';if(managerSidebarReturnFocus?.isConnected){managerSidebarReturnFocus.focus();managerSidebarReturnFocus=null;}}}
+function setManagerSidebarOpen(open){const sidebar=document.getElementById('sidebar'),button=document.getElementById('menuToggle'),backdrop=document.getElementById('sidebarBackdrop');if(!sidebar||!button||!backdrop)return;sidebar.classList.toggle('open',open);backdrop.hidden=!open;backdrop.setAttribute('aria-hidden',String(!open));button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',t(open?'closeMenu':'openMenu'));if(open){managerSidebarReturnFocus=document.activeElement;sidebar.scrollTop=0;document.getElementById('sidebarClose')?.focus();if(window.matchMedia('(max-width:800px)').matches)document.body.style.overflow='hidden';}else{document.body.style.overflow='';if(managerSidebarReturnFocus?.isConnected){managerSidebarReturnFocus.focus();managerSidebarReturnFocus=null;}}}
 function closeManagerSidebar(){setManagerSidebarOpen(false);}
 const VIEW_PERMISSIONS={today:'schedule:view_all',tours:'schedule:view_all',schedule:'schedule:view_all',requests:'shift_requests:view_all',history:'audit:view',notices:'notices:manage',guides:'transport:view_all',training:'training:view_all',trainingTracks:'training:view_all',payroll:'transport:view_all',activity:'activity:view_all',reviews:'reviews:view_all',workboard:'work_boards:manage',materials:'guides:manage',tourConfig:'tour_types:manage',profile:'profile:manage_self',settings:'internal_values:view'};
 const LEADER_SELF_SERVICE_TARGETS={requests:'availability',notices:'notices',activity:'activity',reviews:'reviews',materials:'materials'};
@@ -5954,6 +5954,16 @@ html[data-text-size] .notification-empty{font-size:calc(13px * var(--visual-scal
 html[data-text-size] .transport-empty{font-size:calc(13px * var(--visual-scale))!important;line-height:1.5}
 html[data-text-size] .tc-swatch{width:32px;height:32px;min-height:32px!important}
 @media(max-width:620px){html[data-text-size] .tc-swatch{width:44px;height:44px;min-height:44px!important}}
+</style>
+<style>
+/* Mobile navigation owns the viewport, independently of a wrapping header. */
+@media(max-width:1000px){
+  .topbar{z-index:80}
+  .sidebar{overflow-y:auto}
+  .sidebar>.brand-row,.sidebar-close,.sidebar .brand-mark{flex-shrink:0}
+  .sidebar-nav-scroll{min-height:44px}
+  .sidebar-close{position:sticky;top:0;z-index:1;background:var(--nav)}
+}
 </style>
 </body>
 </html>

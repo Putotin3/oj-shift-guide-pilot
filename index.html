@@ -1251,7 +1251,7 @@ async function loadCompanyBranding(){const mark=document.getElementById('company
 
 const pages={home:['home','pageHomeSub'],calendar:['monthTours','pageCalendarSub'],staff:['staffSchedule','pageStaffSub'],shifts:['myShifts','pageShiftsSub'],availability:['shiftRequests','pageAvailabilitySub'],training:['myTraining','pageTrainingSub'],notices:['noticesTitle','noticesDesc'],transport:['transport','pageTransportSub'],activity:['myActivity','myActivityDesc'],tourReports:['tourReports','tourReportsDesc'],reviews:['myReviews','myReviewsDesc'],materials:['materials','materialsDesc'],settings:['settings','pageSettingsSub']};
 let guideSidebarReturnFocus=null;
- function setGuideSidebarOpen(open){const sidebar=document.getElementById('sidebar'),button=document.getElementById('menuBtn'),backdrop=document.getElementById('sidebarBackdrop');if(!sidebar||!button||!backdrop)return;sidebar.classList.toggle('open',open);backdrop.hidden=!open;backdrop.setAttribute('aria-hidden',String(!open));button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',t(open?'closeMenu':'openMenu'));if(open){guideSidebarReturnFocus=document.activeElement;document.getElementById('sidebarClose')?.focus();}else if(guideSidebarReturnFocus?.isConnected){guideSidebarReturnFocus.focus();guideSidebarReturnFocus=null;}}
+ function setGuideSidebarOpen(open){const sidebar=document.getElementById('sidebar'),button=document.getElementById('menuBtn'),backdrop=document.getElementById('sidebarBackdrop');if(!sidebar||!button||!backdrop)return;sidebar.classList.toggle('open',open);backdrop.hidden=!open;backdrop.setAttribute('aria-hidden',String(!open));button.setAttribute('aria-expanded',String(open));button.setAttribute('aria-label',t(open?'closeMenu':'openMenu'));if(open){guideSidebarReturnFocus=document.activeElement;sidebar.scrollTop=0;document.getElementById('sidebarClose')?.focus();}else if(guideSidebarReturnFocus?.isConnected){guideSidebarReturnFocus.focus();guideSidebarReturnFocus=null;}}
  function closeGuideSidebar(){setGuideSidebarOpen(false);}
  function setActive(id){active=id;document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===id||v.dataset.viewId===id));document.querySelectorAll('.nav [data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===id));document.getElementById('pageTitle').textContent=t(pages[id][0]);document.getElementById('pageSub').textContent=t(pages[id][1]);closeGuideSidebar();if(id==='home'){refreshGuideHome();}if(id==='staff')loadGuideScheduleDay(dateKey(staffDate.getFullYear(),staffDate.getMonth(),staffDate.getDate()));if(id==='shifts')loadGuideOwnMonth();if(id==='training')loadMyTraining();if(id==='notices')loadGuideNotices();if(id==='transport')loadTransportationClaims();if(id==='activity')loadActivity();if(id==='tourReports')loadTourReports();if(id==='reviews')loadReviewCycles();if(id==='materials')loadGuideMaterials();window.scrollTo({top:0,behavior:'smooth'});}
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setActive(b.dataset.view));
@@ -2740,5 +2740,15 @@ html[data-theme] .day-shift{background:var(--blueSoft);color:var(--ink);border:1
 <style>@media(max-width:1000px){#shiftMonthGrid .shift-month-day .day-number{display:block;width:auto;height:auto;min-height:24px;border-radius:0;background:transparent;color:var(--ink);text-align:left;font-weight:850}#shiftMonthGrid .guide-month-date{display:block!important;white-space:normal}#shiftMonthGrid .guide-month-day-number{display:none!important}}</style>
 <style>.guide-training-help{font-size:calc(13px * var(--visual-scale));line-height:1.6;margin:0 0 14px;padding:12px}.today-task-end::before{content:"– "}</style>
 <style>@media(max-width:620px){.future-tour{grid-template-columns:64px minmax(0,1fr);align-items:start}.future-tour button{display:block;grid-column:2;justify-self:start;margin-top:4px}.future-tour-main{min-width:0;overflow-wrap:anywhere}}</style>
+<style>
+/* Mobile navigation owns the viewport, independently of a wrapping header. */
+@media(max-width:1000px){
+  .topbar{z-index:30}
+  .sidebar{overflow-y:auto}
+  .sidebar>.brand,.sidebar-close,.sidebar .brand-mark{flex-shrink:0}
+  .sidebar-nav-scroll{min-height:44px}
+  .sidebar-close{position:sticky;top:0;z-index:1;background:var(--nav)}
+}
+</style>
 </body>
 </html>
