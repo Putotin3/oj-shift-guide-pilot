@@ -3087,8 +3087,10 @@ async function normalizeGuideNames(companyId,names) {
   const clean=[...new Set(names.map(x=>String(x||'').trim()).filter(Boolean))];
   const out=[];
   for(const name of clean){
-    const user=(await db.prepare(`SELECT id,display_name,role FROM users
-      WHERE company_id=? AND display_name=? AND role IN ('guide','training_guide') ORDER BY is_active DESC,id LIMIT 1`).get(companyId,name));
+    const user=(await db.prepare(`SELECT u.id,u.display_name,u.role,sr.id staff_id FROM users u
+      JOIN staff_records sr ON sr.user_id=u.id AND sr.company_id=u.company_id
+      WHERE u.company_id=? AND u.display_name=? AND u.is_active=1 AND sr.is_active=1
+        AND u.role IN ('guide','training_guide','leader') ORDER BY u.id LIMIT 1`).get(companyId,name));
     if(!user)throw new Error(`guide_not_found:${name}`);
     out.push(user);
   }
@@ -3101,7 +3103,7 @@ async function normalizeTourAssignees(companyId,body) {
   if(ids.some(id=>!Number.isSafeInteger(id)))throw new Error('invalid_guide_user_ids');
   return (await mapAsync(ids, async id=>{const user=(await db.prepare(`SELECT u.id,u.display_name,u.role,sr.id staff_id FROM users u
     JOIN staff_records sr ON sr.user_id=u.id AND sr.company_id=u.company_id
-    WHERE u.id=? AND u.company_id=? AND u.is_active=1 AND u.role IN ('guide','training_guide')`).get(id,companyId));if(!user)throw new Error('guide_not_found:'+id);return user;}));
+    WHERE u.id=? AND u.company_id=? AND u.is_active=1 AND sr.is_active=1 AND u.role IN ('guide','training_guide','leader')`).get(id,companyId));if(!user)throw new Error('guide_not_found:'+id);return user;}));
 }
 async function replaceTourAssignments(tourId,companyId,actorId,users) {
   if(users===undefined)return;

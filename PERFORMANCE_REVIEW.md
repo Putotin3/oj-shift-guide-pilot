@@ -244,3 +244,45 @@ speedup measurement. Production business data was not changed for diagnosis/test
 
 Follow-up validation on Node 24.21: **35 passed, zero failed/skipped**; server
 syntax and whitespace checks passed. Full output: `../roster-correction-tests.txt`.
+
+## Leader tour eligibility correction
+
+The user confirmed that active leaders also guide tours. Both assignment input
+validators now accept active linked `leader` targets alongside `guide` and
+`training_guide`. Both the user account and staff record must be active in the
+same company; manager, unlinked and cross-company targets remain ineligible.
+The existing actor permission, CSRF, version/conflict, transaction, audit and
+notification paths remain in place. Staff roles and management permissions do
+not change, and assigning a tour does not create or extend a paid shift.
+
+The tour-creation picker now obtains eligible active linked staff from the
+existing shared schedule-roster API. Leaders can use it with their existing
+schedule permissions, without account-management access. Existing drawer and
+drag/drop paths already offered leaders; they now persist successfully. A
+confirmed drawer save closes without an incorrect discard-unsaved-changes
+prompt. Failed saves retain the open drawer and previous confirmed assignment.
+
+Assignment errors now explain unavailable staff, version conflicts, session/CSRF,
+permission, missing-tour and transient failures in English/Japanese. Messages
+come from fixed categories and do not display raw names or server error details.
+
+New actual-handler PostgreSQL regressions cover manager and leader actors,
+leader targets by name/ID, persistence, audit/notifications, unchanged roles and
+permissions, guide/training-guide behavior, inactive accounts/staff records,
+unlinked/cross-company/manager rejection, CSRF and stale/missing versions.
+SQLite and PostgreSQL eligibility results agree. The new Edge test executes
+the real staff/shift/tour/assignment handlers against embedded PostgreSQL;
+identity and unrelated optional APIs use synthetic fixtures. For both actor
+roles it saves via the drawer, checks calendar/timeline agreement, drags from
+leader to guide and back, checks persisted IDs and unchanged paid shift bounds,
+and checks the creation catalog. It observes six real HTTP 200 assignment
+responses and no browser errors or unexpected dialogs. Screenshots:
+`../ui-evidence/leader-assignment-manager.png` and `leader-assignment-leader.png`.
+
+All writes in these tests use isolated synthetic local data. No live business
+assignments are changed. Authenticated live acceptance still requires a signed-in
+session, unavailable in the connected browser; no credentials are requested.
+
+Leader-correction validation on Node 24.21: **42 passed, zero failed/skipped**,
+including three browser tests. Server syntax and whitespace checks pass. Output:
+`../leader-eligibility-tests.txt`. No schema migration or configuration change.

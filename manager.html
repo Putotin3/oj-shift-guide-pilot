@@ -1875,11 +1875,11 @@ async function loadTourAdderCatalog(){
   try{
     const [typeRes,userRes]=await Promise.all([
       fetch('/api/tour-types',{credentials:'same-origin'}),
-      fetch('/api/admin/users',{credentials:'same-origin'}).catch(()=>null)
+      fetch('/api/schedule/staff',{credentials:'same-origin'}).catch(()=>null)
     ]);
     const typeData=typeRes.ok?await typeRes.json():null;
     managerTourAdder.types=(typeData&&Array.isArray(typeData.tourTypes)?typeData.tourTypes:[]).filter(x=>x.isActive!==false);
-    if(userRes&&userRes.ok){const userData=await userRes.json();managerTourAdder.guides=(userData.users||[]).filter(u=>u.isActive&&(u.role==='guide'||u.role==='training_guide')).map(u=>({id:Number(u.id),name:u.displayName||u.email,photoUrl:u.photoUrl||null}));}
+    if(userRes&&userRes.ok){const userData=await userRes.json();managerTourAdder.guides=(userData.staff||[]).filter(u=>u.isActive&&u.userId!=null&&['guide','training_guide','leader'].includes(u.role)).map(u=>({id:Number(u.userId),name:u.displayName,photoUrl:u.photoUrl||null}));}
     else managerTourAdder.guides=[];
   }catch(e){managerTourAdder.types=[];managerTourAdder.guides=[]}
 }
@@ -2353,23 +2353,36 @@ function openManagerTour(id){
   hydrateAvatarPhotos(document.getElementById('drawerContent'));
   document.getElementById('drawerBackdrop').hidden=false;document.getElementById('drawer').hidden=false;document.getElementById('drawer').hidden=false;document.getElementById('drawer').classList.add('open');openManagerDrawer();
 }
+function managerAssignmentErrorMessage(status,code=''){
+  const messages={
+    unavailable:['One selected person is inactive or unavailable for tours. Refresh the staff list and choose an active guide or leader.','選択したスタッフは無効、またはツアー担当にできません。一覧を更新し、有効なガイドまたはリーダーを選んでください。'],
+    conflict:['This tour changed. Refresh it and review the assignment before trying again.','ツアーが更新されました。再読み込みして担当者を確認し、再試行してください。'],
+    auth:['Your session needs refreshing. Sign in again before assigning tours.','セッションを更新してください。再ログインしてから担当者を設定してください。'],
+    forbidden:['You do not have permission to change tour assignments.','ツアー担当者を変更する権限がありません。'],
+    missing:['This tour is no longer available. Refresh the schedule.','このツアーは利用できません。勤務表を再読み込みしてください。'],
+    invalid:['Reload this tour and choose active guides or leaders before saving.','ツアーを再読み込みし、有効なガイドまたはリーダーを選んで保存してください。'],
+    failed:['Could not save the assignment right now. Try again shortly.','担当者を保存できませんでした。しばらくしてから再試行してください。']
+  };
+  const key=status===401||code==='invalid_csrf'?'auth':status===403?'forbidden':status===409?'conflict':status===404?'missing':status===400&&String(code).startsWith('guide_not_found:')?'unavailable':status===400?'invalid':'failed';
+  return messages[key][currentLang==='ja'?1:0];
+}
 async function persistManagerTourAssignment(ev,names){
   if(!ev?.backendId||managerAssignmentRequests.has(ev.backendId))return false;
   managerAssignmentRequests.set(ev.backendId,true);
   try{
     const csrf=await ensureManagerCsrf(),response=await fetch(`/api/tours/${ev.backendId}/assignments`,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({guideNames:names,expectedVersion:ev.version})});
-    if(!response.ok){if(response.status===409)await loadManagerTourRange(ev.date,ev.date);throw new Error('assignment_failed');}
+    if(!response.ok){const data=await response.json().catch(()=>({}));if(response.status===409)await loadManagerTourRange(ev.date,ev.date).catch(()=>{});throw Object.assign(new Error('assignment_failed'),{userMessage:managerAssignmentErrorMessage(response.status,data.error)});}
     const data=await response.json();if(!data.tour||!Array.isArray(data.tour.guideNames))throw new Error('invalid_tour');
     const index=managerTours.findIndex(row=>row.backendId===ev.backendId);if(index>=0)managerTours.splice(index,1,managerTourFromApi(data.tour));
     managerTourDateTokens.set(ev.date,++managerTourLoadSequence);managerTourDayStates.set(ev.date,'ready');
     refreshManagerTourViews();return true;
-  }catch{showToast(currentLang==='ja'?'保存できませんでした。最新の内容を確認して再試行してください。':'Could not save assignment. Check the latest tour and try again.');return false;}
+  }catch(error){showToast(error?.userMessage||managerAssignmentErrorMessage(0));return false;}
   finally{managerAssignmentRequests.delete(ev.backendId);}
 }
 async function saveManagerAssignment(id){
   const ev=managerTourById(id);if(!ev)return;
   const names=[...document.querySelectorAll('.assign-check:checked')].map(input=>input.value);
-  if(await persistManagerTourAssignment(ev,names)){closeDrawer();showToast(t('assignmentSaved'));}
+  if(await persistManagerTourAssignment(ev,names)){closeDrawer(true);showToast(t('assignmentSaved'));}
 }
 
 function requestMonthKey(d){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
