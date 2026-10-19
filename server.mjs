@@ -74,8 +74,8 @@ if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
 assertTestFixturePolicy(process.env, DATA_DIR, __dirname);
 const db = createPostgresDatabaseFromEnv();
 const postgresMigration=await db.prepare('SELECT version,name,sha256 FROM postgres_schema_migrations ORDER BY version').all();
-const expectedMigrationFiles=["001_sqlite35_baseline.sql","002_fractional_review_snapshots.sql"];
-if(postgresMigration.length!==expectedMigrationFiles.length||postgresMigration.some((row,index)=>{
+const expectedMigrationFiles=["001_sqlite35_baseline.sql","002_fractional_review_snapshots.sql","003_verified_line_integration.sql"];
+if(![2,3].includes(postgresMigration.length)||postgresMigration.some((row,index)=>{
   const file=expectedMigrationFiles[index],name=file.slice(4,-4);
   const hash=createHash('sha256').update(readFileSync(join(__dirname,'migrations/postgres',file))).digest('hex');
   return Number(row.version)!==index+1||row.name!==name||row.sha256!==hash;
@@ -92,7 +92,7 @@ const GUIDE_ONLY_LEVELS = new Set(['training', 'trained', 'expert', 'leader']);
 const TRUST_PROXY = process.env.GUIDEPAY_TRUST_PROXY === '1';
 const BOKUN_CONFIG = loadBokunConfig(process.env);
 const BOKUN_TRANSPORT = createBokunTransport(BOKUN_CONFIG);
-const LINE_CONFIG = loadLineConfig(process.env);
+const LINE_CONFIG = loadLineConfig({...process.env,GUIDEPAY_LINE_ENABLED:'0'}); // Rollout bridge: LINE is always disabled.
 const LINE_TRANSPORT = createLineTransport(LINE_CONFIG);
 
 const ROLE_PERMISSIONS = {
