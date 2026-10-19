@@ -736,7 +736,7 @@ html[data-theme="dark"] .shift-note-preview,html[data-theme="system"] .shift-not
       <section class="view" id="settings">
         <div class="section-head"><div><h2 data-t="settings">Settings</h2><p data-t="settingsDesc">Your account and display preferences.</p></div></div>
         <div class="card">
-          <div class="settings-row"><div><strong data-t="profilePhoto">Profile photo</strong><p data-t="profilePhotoDesc">Add your own photo so managers and guides can recognize you quickly.</p></div><div><div class="profile-photo-control"><div class="profile-photo-preview" id="profilePhotoPreview">AS</div><div class="photo-actions"><input class="photo-input" id="profilePhotoInput" type="file" accept="image/*"><label class="photo-button" for="profilePhotoInput" data-t="choosePhoto">Choose photo</label><button class="photo-button photo-remove" id="removeProfilePhoto" type="button" data-t="removePhoto">Remove</button></div></div><span class="photo-file-name" id="profilePhotoFileName" role="status"></span></div><div class="photo-help" data-t="photoStoredLocally">Prototype: the photo is saved only on this device.</div></div></div>
+          <div class="settings-row"><div><strong data-t="profilePhoto">Profile photo</strong><p data-t="profilePhotoDesc">Add your own photo so managers and guides can recognize you quickly.</p></div><div><div class="profile-photo-control"><div class="profile-photo-preview" id="profilePhotoPreview">AS</div><div class="photo-actions"><input class="photo-input" id="profilePhotoInput" type="file" accept="image/*"><button class="photo-button" id="chooseProfilePhoto" type="button" data-t="choosePhoto">Choose photo</button><button class="photo-button photo-remove" id="removeProfilePhoto" type="button" data-t="removePhoto">Remove</button></div></div><span class="photo-file-name" id="profilePhotoFileName" role="status"></span></div><div class="photo-help" data-t="photoStoredLocally">Prototype: the photo is saved only on this device.</div></div></div>
           <div class="settings-row"><div><strong data-t="languageTitle">Language</strong><p data-t="languageDesc">Choose the interface language on this device.</p></div><select id="settingsLang" aria-label="Language" data-t-aria="languageTitle"><option value="en">English</option><option value="ja">日本語</option></select></div>
           <div class="settings-row"><div><strong data-t="themeTitle">Theme</strong><p data-t="themeDescription">Choose how OSAKA JOINER looks on this device.</p></div><select id="themeSetting" aria-label="Theme" data-t-aria="themeTitle"><option value="system" data-t="themeSystem">System</option><option value="light" data-t="themeLight">Light</option><option value="dark" data-t="themeDark">Dark</option></select></div>
           <div class="settings-row"><div><strong data-t="textSizeTitle">Text size</strong><p data-t="textSizeDesc">Choose how large interface text is for your account.</p></div><select id="textSizeSetting" aria-label="Text size" data-t-aria="textSizeTitle"><option value="small" data-t="textSizeSmall">Small</option><option value="normal" data-t="textSizeNormal">Normal</option><option value="large" data-t="textSizeLarge">Large</option><option value="extra_large" data-t="textSizeExtraLarge">Extra Large</option></select></div>
@@ -748,6 +748,23 @@ html[data-theme="dark"] .shift-note-preview,html[data-theme="system"] .shift-not
     </div>
   </main>
 </div>
+
+<dialog class="photo-crop-dialog" id="photoCropDialog" aria-labelledby="photoCropTitle" aria-describedby="photoCropHelp">
+  <h2 id="photoCropTitle" data-t="photoCropTitle">Position your photo</h2>
+  <p id="photoCropHelp" data-t="photoCropHelp">Drag the photo or use the arrow buttons to center your face. Adjust zoom, then save.</p>
+  <p class="photo-crop-file" id="photoCropFileName"></p>
+  <div class="photo-crop-stage"><canvas id="photoCropCanvas" width="512" height="512" tabindex="0" role="img" aria-label="Photo position. Use arrow keys to move the photo." data-t-aria="photoCropPosition"></canvas></div>
+  <div class="photo-crop-zoom"><label for="photoCropZoom" data-t="photoCropZoom">Zoom</label><output id="photoCropZoomValue" for="photoCropZoom">100%</output><input id="photoCropZoom" type="range" min="1" max="3" step="0.05" value="1"></div>
+  <div class="photo-pan-controls">
+    <button type="button" data-photo-pan data-photo-x="-24" aria-label="Move photo left" data-t-aria="photoCropMoveLeft">←</button>
+    <button type="button" data-photo-pan data-photo-y="-24" aria-label="Move photo up" data-t-aria="photoCropMoveUp">↑</button>
+    <button type="button" data-photo-pan data-photo-y="24" aria-label="Move photo down" data-t-aria="photoCropMoveDown">↓</button>
+    <button type="button" data-photo-pan data-photo-x="24" aria-label="Move photo right" data-t-aria="photoCropMoveRight">→</button>
+    <button type="button" id="photoCropReset" data-t="photoCropReset">Reset</button>
+  </div>
+  <p id="photoCropStatus" role="status" aria-live="polite"></p>
+  <div class="photo-crop-actions"><button type="button" id="photoCropCancel" data-t="photoCropCancel">Cancel</button><button type="button" id="photoCropSave" class="primary" data-t="photoCropSave">Save photo</button></div>
+</dialog>
 
 <div class="drawer-bg" id="drawerBg" hidden><aside class="drawer" role="dialog" aria-modal="true" aria-label="Details" data-t-aria="nextTourDetails"><button class="drawer-close" id="drawerClose" aria-label="Close" data-t-aria="previewClose">×</button><div id="drawerContent"></div></aside></div>
 <style>
@@ -1133,11 +1150,135 @@ function renderDashboard(){
 }
 let guideServerPhotoUrl=null;
 const guidePhotoByName=new Map();
-function hydrateGuideAvatarPhotos(root){(root||document).querySelectorAll('[data-photo-name]').forEach(el=>{if(el.dataset.photoDone)return;el.dataset.photoDone='1';const url=guidePhotoByName.get(el.dataset.photoName);if(!url)return;const image=new Image();image.alt='';image.onload=()=>{el.replaceChildren(image);};image.src=url;});}
-function applyProfilePhoto(){let photo='';try{photo=localStorage.getItem(GUIDE_PROFILE_PHOTO_KEY)||'';}catch(e){}if(guideServerPhotoUrl)photo=guideServerPhotoUrl;[['sidebarAvatar',initials(currentUser)],['homeProfileAvatar',initials(currentUser)],['profilePhotoPreview',initials(currentUser)]].forEach(([id,fallback])=>{const el=document.getElementById(id);if(!el)return;if(photo){const image=new Image();image.onload=()=>{el.classList.add('has-photo');el.style.backgroundImage=`url(${photo})`;el.textContent='';};image.onerror=()=>{el.classList.remove('has-photo');el.style.backgroundImage='';el.textContent=fallback;};image.src=photo;}else{el.classList.remove('has-photo');el.style.backgroundImage='';el.textContent=fallback;}});const remove=document.getElementById('removeProfilePhoto');if(remove)remove.style.visibility=photo?'visible':'hidden';}
-async function syncGuideServerPhoto(){try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(!r.ok){guideHomeScheduleLoadState='error';renderDashboard();return;}const me=await r.json();guideServerPhotoUrl=me.photoUrl||null;applyProfilePhoto();}catch(e){/* photo stays on the device fallback */}}
-function saveProfilePhoto(file){if(!file)return;if(file.size>8*1024*1024){toast(t('photoTooLarge'));return;}const reader=new FileReader();reader.onload=async()=>{const img=new Image();img.onload=async()=>{const size=256,canvas=document.createElement('canvas');canvas.width=size;canvas.height=size;const ctx=canvas.getContext('2d');const scale=Math.max(size/img.width,size/img.height),w=img.width*scale,h=img.height*scale,x=(size-w)/2,y=(size-h)/2;ctx.drawImage(img,x,y,w,h);let uploaded=false;try{const me=await fetch('/api/auth/me',{credentials:'same-origin'});if(me.ok){const csrf=(await me.json()).csrfToken||'';const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));const r=await fetch('/api/profile/photo',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'image/jpeg','X-Filename':'profile.jpg','X-CSRF-Token':csrf},body:blob});if(r.ok){uploaded=true;try{localStorage.removeItem(GUIDE_PROFILE_PHOTO_KEY);}catch(e){}await syncGuideServerPhoto();}}}catch(e){}if(!uploaded){try{localStorage.setItem(GUIDE_PROFILE_PHOTO_KEY,canvas.toDataURL('image/jpeg',.86));}catch(e){}applyProfilePhoto();}toast(t('photoUpdated'));};img.src=reader.result;};reader.readAsDataURL(file);}
-function removeProfilePhoto(){(async()=>{let removed=false;try{const me=await fetch('/api/auth/me',{credentials:'same-origin'});if(me.ok){const csrf=(await me.json()).csrfToken||'';const r=await fetch('/api/profile/photo',{method:'DELETE',credentials:'same-origin',headers:{'X-CSRF-Token':csrf}});if(r.ok||r.status===404){removed=true;guideServerPhotoUrl=null;}}}catch(e){}try{localStorage.removeItem(GUIDE_PROFILE_PHOTO_KEY);}catch(e){}applyProfilePhoto();toast(t('photoRemoved'));})();}
+function hydrateGuideAvatarPhotos(root){
+  (root||document).querySelectorAll('[data-photo-name]').forEach(el=>{
+    const own=el.dataset.photoName===currentUser;
+    const url=own&&guideConfirmedPhotoPreview!==null?guideConfirmedPhotoPreview:guidePhotoByName.get(el.dataset.photoName)||'';
+    if(el.dataset.photoSource===url)return;
+    el.dataset.photoSource=url;el.dataset.photoDone='1';
+    if(!url){if(own)el.replaceChildren(document.createTextNode(initials(currentUser)));return;}
+    const image=new Image();image.alt='';image.onload=()=>{if(el.dataset.photoSource===url)el.replaceChildren(image);};image.src=url;
+  });
+}
+let guidePhotoRenderSequence=0,guidePhotoChangeSequence=0,guideConfirmedPhotoPreview=null;
+let photoCropState=null,photoCropLoadSequence=0;
+Object.assign(tr.en,{photoCropTitle:'Position your photo',photoCropHelp:'Drag the photo or use the arrow buttons to center your face. Adjust zoom, then save.',photoCropPosition:'Photo position. Use arrow keys to move the photo.',photoCropZoom:'Zoom',photoCropReset:'Reset',photoCropCancel:'Cancel',photoCropSave:'Save photo',photoCropLoading:'Loading photo…',photoCropSaving:'Saving photo…',photoCropLoadFailed:'Could not open this image. Choose a JPEG, PNG or WebP photo.',photoCropSaveFailed:'Could not confirm your photo was saved. Try again or reload your profile.',photoCropMoveLeft:'Move photo left',photoCropMoveRight:'Move photo right',photoCropMoveUp:'Move photo up',photoCropMoveDown:'Move photo down',photoStoredLocally:'Position your photo before saving it to your profile.',photoUpdated:'Profile photo updated.'});
+Object.assign(tr.ja,{photoCropTitle:'写真の位置を調整',photoCropHelp:'写真をドラッグするか矢印ボタンで顔の位置を調整し、拡大率を選んで保存してください。',photoCropPosition:'写真の位置。矢印キーで写真を移動できます。',photoCropZoom:'拡大',photoCropReset:'リセット',photoCropCancel:'キャンセル',photoCropSave:'写真を保存',photoCropLoading:'写真を読み込み中…',photoCropSaving:'写真を保存中…',photoCropLoadFailed:'画像を開けませんでした。JPEG、PNG、WebPの写真を選んでください。',photoCropSaveFailed:'写真の保存を確認できませんでした。再試行するか、プロフィールを再読み込みしてください。',photoCropMoveLeft:'写真を左へ移動',photoCropMoveRight:'写真を右へ移動',photoCropMoveUp:'写真を上へ移動',photoCropMoveDown:'写真を下へ移動',photoStoredLocally:'写真の位置を調整してプロフィールに保存できます。',photoUpdated:'プロフィール写真を更新しました。'});
+
+function applyProfilePhoto(){
+  const sequence=++guidePhotoRenderSequence;
+  let photo='';try{photo=localStorage.getItem(GUIDE_PROFILE_PHOTO_KEY)||'';}catch{}
+  if(guideServerPhotoUrl)photo=guideServerPhotoUrl;
+  if(guideConfirmedPhotoPreview!==null)photo=guideConfirmedPhotoPreview;
+  for(const id of ['sidebarAvatar','homeProfileAvatar','profilePhotoPreview']){
+    const el=document.getElementById(id);if(!el)continue;
+    const fallback=initials(currentUser);
+    if(photo){
+      const image=new Image();
+      image.onload=()=>{if(sequence!==guidePhotoRenderSequence)return;el.classList.add('has-photo');el.style.backgroundImage=`url(${photo})`;el.textContent='';};
+      image.onerror=()=>{if(sequence!==guidePhotoRenderSequence)return;el.classList.remove('has-photo');el.style.backgroundImage='';el.textContent=fallback;};
+      image.src=photo;
+    }else{el.classList.remove('has-photo');el.style.backgroundImage='';el.textContent=fallback;}
+  }
+  const remove=document.getElementById('removeProfilePhoto');if(remove)remove.style.visibility=photo?'visible':'hidden';
+  if(guideConfirmedPhotoPreview!==null){
+    if(photo)guidePhotoByName.set(currentUser,photo);else guidePhotoByName.delete(currentUser);
+    hydrateGuideAvatarPhotos(document);
+  }
+}
+async function syncGuideServerPhoto(){
+  const change=guidePhotoChangeSequence;
+  try{const r=await fetch('/api/auth/me',{credentials:'same-origin'});if(!r.ok)return;const me=await r.json();if(change!==guidePhotoChangeSequence)return;guideServerPhotoUrl=me.photoUrl||null;applyProfilePhoto();}catch{}
+}
+function profilePhotoTransform(width,height,zoom=1,x=0,y=0,size=512){
+  const scale=Math.max(size/width,size/height)*Math.max(1,Math.min(3,zoom));
+  const w=width*scale,h=height*scale;
+  const offsetX=Math.max(-(w-size)/2,Math.min((w-size)/2,x));
+  const offsetY=Math.max(-(h-size)/2,Math.min((h-size)/2,y));
+  return {x:(size-w)/2+offsetX,y:(size-h)/2+offsetY,width:w,height:h,offsetX,offsetY};
+}
+function renderProfilePhotoCrop(){
+  const state=photoCropState;if(!state?.image)return;
+  const canvas=document.getElementById('photoCropCanvas'),ctx=canvas.getContext('2d');
+  const box=profilePhotoTransform(state.image.naturalWidth,state.image.naturalHeight,state.zoom,state.x,state.y,canvas.width);
+  state.x=box.offsetX;state.y=box.offsetY;
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(state.image,box.x,box.y,box.width,box.height);
+  document.getElementById('photoCropZoom').value=String(state.zoom);
+  document.getElementById('photoCropZoom').setAttribute('aria-valuetext',Math.round(state.zoom*100)+'%');
+  document.getElementById('photoCropZoomValue').textContent=Math.round(state.zoom*100)+'%';
+}
+function setProfilePhotoCropBusy(busy){
+  for(const control of document.querySelectorAll('#photoCropDialog button,#photoCropDialog input'))control.disabled=busy;
+  document.getElementById('photoCropSave').disabled=busy||!photoCropState?.image;
+  document.getElementById('photoCropCanvas').setAttribute('aria-disabled',String(busy));
+}
+function setProfilePhotoZoom(value){
+  const state=photoCropState;if(!state?.image||state.saving)return;
+  const next=Math.max(1,Math.min(3,Number(value)||1)),ratio=next/state.zoom;
+  state.x*=ratio;state.y*=ratio;state.zoom=next;renderProfilePhotoCrop();
+}
+function panProfilePhoto(x,y){if(!photoCropState?.image||photoCropState.saving)return;photoCropState.x+=x;photoCropState.y+=y;renderProfilePhotoCrop();}
+function resetProfilePhotoCrop(){if(!photoCropState?.image||photoCropState.saving)return;Object.assign(photoCropState,{x:0,y:0,zoom:1});renderProfilePhotoCrop();}
+function cancelProfilePhotoCrop(){
+  if(photoCropState?.saving)return;
+  const state=photoCropState;photoCropState=null;++photoCropLoadSequence;
+  if(state?.url)URL.revokeObjectURL(state.url);
+  const dialog=document.getElementById('photoCropDialog');if(dialog.open)dialog.close();
+  document.getElementById('profilePhotoFileName').textContent='';
+  state?.returnFocus?.focus?.();
+}
+function saveProfilePhoto(file){
+  if(!file||photoCropState?.saving)return;
+  if(file.size>8*1024*1024){toast(t('photoTooLarge'));return;}
+  const previous=photoCropState;
+  if(previous?.url)URL.revokeObjectURL(previous.url);
+  const token=++photoCropLoadSequence,image=new Image(),url=URL.createObjectURL(file);
+  const state=photoCropState={image:null,url,zoom:1,x:0,y:0,saving:false,returnFocus:previous?.returnFocus||document.activeElement};
+  const dialog=document.getElementById('photoCropDialog');
+  document.getElementById('photoCropFileName').textContent=file.name;
+  document.getElementById('photoCropStatus').textContent=t('photoCropLoading');
+  const canvas=document.getElementById('photoCropCanvas');canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+  setProfilePhotoCropBusy(false);
+  if(!dialog.open)dialog.showModal();
+  image.onload=()=>{
+    if(token!==photoCropLoadSequence||state!==photoCropState)return;
+    state.image=image;renderProfilePhotoCrop();document.getElementById('photoCropStatus').textContent='';setProfilePhotoCropBusy(false);canvas.focus();
+  };
+  image.onerror=()=>{if(token!==photoCropLoadSequence||state!==photoCropState)return;document.getElementById('photoCropStatus').textContent=t('photoCropLoadFailed');document.getElementById('photoCropSave').disabled=true;};
+  image.src=url;
+}
+async function commitProfilePhotoCrop(){
+  const state=photoCropState;if(!state?.image||state.saving)return;
+  state.saving=true;setProfilePhotoCropBusy(true);document.getElementById('photoCropStatus').textContent=t('photoCropSaving');
+  try{
+    const output=document.createElement('canvas');output.width=256;output.height=256;
+    const source=document.getElementById('photoCropCanvas');output.getContext('2d').drawImage(source,0,0,256,256);
+    const blob=await new Promise(resolve=>output.toBlob(resolve,'image/jpeg',.86));
+    if(!blob||blob.size>8*1024*1024)throw new Error('invalid_photo');
+    const me=await fetch('/api/auth/me',{credentials:'same-origin'});if(!me.ok)throw new Error('auth');
+    const csrf=(await me.json()).csrfToken||'';
+    const response=await fetch('/api/profile/photo',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'image/jpeg','X-Filename':'profile.jpg','X-CSRF-Token':csrf},body:blob});
+    if(!response.ok)throw new Error('upload_failed');
+    ++guidePhotoChangeSequence;
+    // The confirmed crop is already available: never wait for a possibly stale
+    // identity/photo GET to show the first successful selection.
+    guideConfirmedPhotoPreview=output.toDataURL('image/jpeg',.86);
+    guideServerPhotoUrl='/api/profile/photo?v='+Date.now();
+    try{localStorage.removeItem(GUIDE_PROFILE_PHOTO_KEY);}catch{}
+    applyProfilePhoto();state.saving=false;cancelProfilePhotoCrop();toast(t('photoUpdated'));
+  }catch{if(state===photoCropState){state.saving=false;setProfilePhotoCropBusy(false);document.getElementById('photoCropStatus').textContent=t('photoCropSaveFailed');}}
+}
+async function removeProfilePhoto(){
+  if(photoCropState?.saving)return;
+  try{
+    const me=await fetch('/api/auth/me',{credentials:'same-origin'});if(!me.ok)throw new Error('auth');
+    const response=await fetch('/api/profile/photo',{method:'DELETE',credentials:'same-origin',headers:{'X-CSRF-Token':(await me.json()).csrfToken||''}});
+    if(!response.ok&&response.status!==404)throw new Error('remove_failed');
+    ++guidePhotoChangeSequence;guideServerPhotoUrl=null;guideConfirmedPhotoPreview='';
+    try{localStorage.removeItem(GUIDE_PROFILE_PHOTO_KEY);}catch{}
+    applyProfilePhoto();toast(t('photoRemoved'));
+  }catch{toast(t('photoCropSaveFailed'));}
+}
 
 let myTrainingData=null,myTrainingLoading=false;
 function trainingYen(value){return new Intl.NumberFormat(lang==='ja'?'ja-JP':'en-US',{style:'currency',currency:'JPY',maximumFractionDigits:0}).format(Number(value||0))}
@@ -1377,7 +1518,20 @@ const quickTourReportBtn=document.getElementById('quickTourReport');
 if(quickTourReportBtn)quickTourReportBtn.onclick=()=>{if(canonicalTourReportUrl)window.open(canonicalTourReportUrl,'_blank','noopener,noreferrer');else setActive('tourReports');};
 function openMyTours(){filter='mine';document.querySelectorAll('[data-filter]').forEach(button=>button.classList.toggle('active',button.dataset.filter==='mine'));calendarDate=guideLocalDateFromKey(tokyoTodayKey());renderCalendar();loadGuideTours();setActive('calendar');}
 document.getElementById('homeOpenCalendar').onclick=openMyTours;document.getElementById('homeMyTours').onclick=openMyTours;
-document.getElementById('profilePhotoInput').onchange=e=>{const picked=e.target.files&&e.target.files[0];const nameSlot=document.getElementById('profilePhotoFileName');if(nameSlot)nameSlot.textContent=picked?(lang==='ja'?'選択中: ':'Selected: ')+picked.name:'';saveProfilePhoto(picked);};
+document.getElementById('chooseProfilePhoto').onclick=()=>document.getElementById('profilePhotoInput').click();
+document.getElementById('profilePhotoInput').onchange=e=>{const picked=e.target.files?.[0];e.target.value='';const nameSlot=document.getElementById('profilePhotoFileName');if(nameSlot)nameSlot.textContent=picked?picked.name:'';saveProfilePhoto(picked);};
+document.getElementById('photoCropCancel').onclick=cancelProfilePhotoCrop;
+document.getElementById('photoCropSave').onclick=commitProfilePhotoCrop;
+document.getElementById('photoCropReset').onclick=resetProfilePhotoCrop;
+document.getElementById('photoCropZoom').oninput=e=>setProfilePhotoZoom(e.target.value);
+document.getElementById('photoCropDialog').addEventListener('cancel',event=>{event.preventDefault();cancelProfilePhotoCrop();});
+document.querySelectorAll('[data-photo-pan]').forEach(button=>button.onclick=()=>panProfilePhoto(Number(button.dataset.photoX)||0,Number(button.dataset.photoY)||0));
+const photoCropCanvas=document.getElementById('photoCropCanvas');
+photoCropCanvas.onpointerdown=event=>{if(!photoCropState?.image||photoCropState.saving)return;photoCropState.pointer={id:event.pointerId,x:event.clientX,y:event.clientY};photoCropCanvas.setPointerCapture(event.pointerId);event.preventDefault();};
+photoCropCanvas.onpointermove=event=>{const pointer=photoCropState?.pointer;if(!pointer||pointer.id!==event.pointerId||photoCropState.saving)return;const scale=photoCropCanvas.width/photoCropCanvas.getBoundingClientRect().width;panProfilePhoto((event.clientX-pointer.x)*scale,(event.clientY-pointer.y)*scale);pointer.x=event.clientX;pointer.y=event.clientY;};
+photoCropCanvas.onpointerup=photoCropCanvas.onpointercancel=()=>{if(photoCropState)photoCropState.pointer=null;};
+photoCropCanvas.onkeydown=event=>{const moves={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]};if(moves[event.key]){event.preventDefault();panProfilePhoto(...moves[event.key]);}};
+
 document.getElementById('removeProfilePhoto').onclick=removeProfilePhoto;
 let guideDrawerDirty=false;function closeGuideDrawer(force=false){if(!force&&guideDrawerDirty&&!confirm(lang==='ja'?'未保存の変更を破棄しますか？':'Discard unsaved changes?'))return false;document.getElementById('drawerBg').hidden=true;guideDrawerDirty=false;return true}document.getElementById('drawerContent').addEventListener('input',event=>{if(event.target.matches('input,select,textarea'))guideDrawerDirty=true});document.getElementById('drawerClose').onclick=()=>closeGuideDrawer();document.getElementById('drawerBg').onclick=e=>{if(e.target.id==='drawerBg')closeGuideDrawer()};document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('drawerBg').hidden)closeGuideDrawer()});
 window.addEventListener('beforeunload',event=>{if(guideDrawerDirty){event.preventDefault();event.returnValue='';}});
@@ -2749,6 +2903,16 @@ html[data-theme] .day-shift{background:var(--blueSoft);color:var(--ink);border:1
   .sidebar-nav-scroll{min-height:44px}
   .sidebar-close{position:sticky;top:0;z-index:1;background:var(--nav)}
 }
+</style>
+<style>
+.photo-crop-dialog{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface,#fff);color:var(--ink);margin:auto}
+.photo-crop-dialog::backdrop{background:rgba(10,18,32,.65)}
+.photo-crop-dialog h2{margin:0 0 8px;font-size:20px}.photo-crop-dialog p{font-size:14px;line-height:1.5}.photo-crop-file{overflow-wrap:anywhere;color:var(--muted)}
+.photo-crop-stage{width:min(320px,100%,50dvh);margin:auto;position:relative;overflow:hidden;border-radius:12px}.photo-crop-stage::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 90px rgba(0,0,0,.22);pointer-events:none}
+#photoCropCanvas{display:block;width:100%;height:auto;aspect-ratio:1;background:#e2e8f0;touch-action:none;cursor:grab}#photoCropCanvas:focus-visible{outline-offset:-4px}
+.photo-crop-zoom{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:14px;font-size:14px}.photo-crop-zoom input{grid-column:1/-1;width:100%;min-height:44px}
+.photo-pan-controls,.photo-crop-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}.photo-crop-dialog button{min-width:44px;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface2,#f1f5f9);color:var(--ink);font:inherit}
+.photo-crop-actions{justify-content:flex-end}.photo-crop-actions .primary{background:var(--blue);color:#fff}.photo-crop-dialog button:disabled{opacity:.55}#photoCropStatus{min-height:21px}
 </style>
 </body>
 </html>

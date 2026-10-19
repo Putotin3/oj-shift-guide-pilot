@@ -31,3 +31,39 @@ access, resize changes and desktop 1440x900 geometry (guide 220px / manager 228p
 Before/after screenshots and geometry: `../mobile-drawer-evidence/`.
 Targeted output: `../mobile-navigation-before.txt`, `../mobile-navigation-after.txt`.
 No production data, application configuration or release action is involved.
+
+## Guide profile photo selection and positioning
+
+The old flow uploaded immediately on selection, waited for another identity read
+before updating avatars, left the file input value set, and let old image-load
+callbacks repaint newer images. A deterministic regression reproduced the last
+race: loading the old image after the new image restored the old avatar.
+
+Choosing a photo now opens an accessible native dialog with immediate decoded
+preview, touch/mouse dragging, zoom slider, arrow controls/keys and reset. The
+same file can be selected again. Selection/decode generations prevent stale
+loads from replacing a newer selection or cancelled editor. Cancel performs no
+upload and leaves the confirmed photo intact. Save bakes the positioned crop
+into the existing 256x256 JPEG payload (quality .86), using the existing protected
+upload endpoint, CSRF and 8 MB bounds. Server byte/type validation is unchanged.
+No crop metadata, dependency, storage service or schema change is needed.
+
+After a confirmed upload, all avatar placements use the already available crop
+immediately; a stale identity read cannot restore the old photo. On reload they
+use the canonical server photo, which contains the same baked crop. Failed
+uploads keep the editor open for retry without changing the local confirmed
+preview; they no longer claim a successful device-only fallback. URL resources
+are released when replaced/cancelled/saved. Removing a photo updates the UI only
+after a confirmed deletion response.
+
+Browser evidence uses synthetic colored images only: touch pan and keyboard zoom
+center a yellow target; decoded uploaded JPEG pixels prove the saved crop, and
+the existing server validator accepts the bytes. It checks the first save across
+sidebar/home/settings avatars, same-file selection, cancel, failed upload,
+invalid/oversize input, canonical reload and short-landscape dialog bounds.
+Unit tests cover old-avatar callbacks, stale identity reads, out-of-order decode,
+cancellation and bounded crop geometry. Screenshots: `../photo-evidence/`.
+
+The user subsequently approved the complete batch with “Fix those and go live”.
+Release remains dependent on completing the comparison correction and combined
+tests; no production business photo will be changed as a test.
