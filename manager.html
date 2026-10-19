@@ -884,7 +884,7 @@ html[data-theme="dark"] .sb-shift-label,html[data-theme="system"] .sb-shift-labe
           <div class="shift-request-helper" data-i18n="shiftRequestDragHelp"><b>Drag to assign.</b> The request is availability only. You can edit the final shift afterward.</div>
         </div>
         <div class="open-tours" id="openToursBox"><div class="open-tours-head"><div><strong data-i18n="toursToday">Tours today</strong><span data-i18n="dragTourHint">Drag a tour onto a scheduled guide, or assign it from the shift panel.</span></div><span id="openTourCount"></span></div><div class="open-tour-list" id="openTourList"></div></div>
-        <div class="shiftboard-summary"><div class="shiftboard-stat"><span data-i18n="scheduledStaff">Scheduled staff</span><strong id="sbScheduled">0</strong></div><div class="shiftboard-stat"><span data-i18n="storeStaff">Coming to store</span><strong id="sbStore">0</strong></div><div class="shiftboard-stat"><span data-i18n="directStarts">Direct starts</span><strong id="sbDirect">0</strong></div><div class="shiftboard-stat"><span data-i18n="notScheduled">Not scheduled</span><strong id="sbOff">0</strong></div></div>
+        <div class="shiftboard-summary"><div class="shiftboard-stat"><span data-i18n="scheduledStaff">Scheduled staff</span><strong id="sbScheduled" aria-busy="true">—</strong></div><div class="shiftboard-stat"><span data-i18n="storeStaff">Coming to store</span><strong id="sbStore" aria-busy="true">—</strong></div><div class="shiftboard-stat"><span data-i18n="directStarts">Direct starts</span><strong id="sbDirect" aria-busy="true">—</strong></div><div class="shiftboard-stat"><span data-i18n="notScheduled">Not scheduled</span><strong id="sbOff" aria-busy="true">—</strong></div></div>
         <div class="shiftboard-shell"><div class="shiftboard-legend"><span><i class="sb-swatch store"></i><span data-i18n="storeShift">Store shift</span></span><span><i class="sb-swatch tour"></i><span data-i18n="tourAssignment">Tour</span></span><span><i class="sb-swatch task"></i><span data-i18n="officeTask">Office task</span></span><span><i class="sb-swatch direct"></i><span data-i18n="directStart">Direct to tour</span></span></div><div class="shiftboard-scroll"><div class="shiftboard" id="managerShiftBoard"></div></div></div>
         <div class="shiftboard-tip"><div>i</div><div><strong data-i18n="shiftRuleStrong">A tour assignment does not create a work shift.</strong><p data-i18n="shiftRuleManager">Set the store shift separately so the guide knows exactly when to come in. A guide can have a paid store shift even with zero tours.</p></div></div>
       </section>
@@ -1603,12 +1603,14 @@ let managerHomeReviewState={loading:true,error:false,claims:[]},managerHomeRevie
 function computeShiftPaidHours(startTime,endTime){const[sh,sm]=String(startTime||'0:0').split(':').map(Number);const[eh,em]=String(endTime||'0:0').split(':').map(Number);return Math.max(0,(eh*60+em-sh*60-sm))/60;}
 Object.assign(translations.en,{retrySchedule:'Retry',todayLoadFailed:'Could not load today’s schedule. Try again.'});
 Object.assign(translations.ja,{retrySchedule:'再試行',todayLoadFailed:'本日のシフトを読み込めませんでした。再試行してください。'});
+Object.assign(translations.en,{shiftRequestsWaiting:'Shift requests will be shown when the schedule is available.',shiftScheduleRosterFailed:'Could not load the staff roster. Retry the schedule.',shiftScheduleShiftsFailed:'Could not load work shifts. Retry the schedule.',shiftScheduleToursFailed:'Could not load tour assignments. Retry the schedule.',shiftScheduleRenderFailed:'Could not display the schedule. Retry or reload this page.'});
+Object.assign(translations.ja,{shiftRequestsWaiting:'勤務表の読み込み後にシフト希望を表示します。',shiftScheduleRosterFailed:'スタッフ一覧を読み込めませんでした。再試行してください。',shiftScheduleShiftsFailed:'勤務シフトを読み込めませんでした。再試行してください。',shiftScheduleToursFailed:'ツアー担当を読み込めませんでした。再試行してください。',shiftScheduleRenderFailed:'勤務表を表示できませんでした。再試行または再読み込みしてください。'});
 async function managerReadJson(url,timeoutMs=12000){
   const controller=new AbortController();let timer;
   try{return await Promise.race([
-    (async()=>{const response=await fetch(url,{credentials:'same-origin',signal:controller.signal});if(!response.ok)throw new Error('request_failed');return response.json();})(),
+    (async()=>{const response=await fetch(url,{credentials:'same-origin',signal:controller.signal});if(!response.ok)throw Object.assign(new Error('request_failed'),{status:response.status});return response.json();})(),
     new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('request_timeout'));},timeoutMs);})
-  ]);}finally{clearTimeout(timer);}
+  ]);}catch(error){throw Object.assign(new Error('schedule_read_failed'),{requestUrl:url,status:Number(error?.status)||null});}finally{clearTimeout(timer);}
 }
 async function loadTodayShifts(){
   if(managerTodayRequest)return managerTodayRequest;
@@ -1809,13 +1811,14 @@ function loadManagerSchedule(){
 loadManagerSchedule();
 let managerScheduleStaff=[];
 let managerShiftRequestToken=0;
-const managerShiftDayStates=new Map();
+const managerShiftDayStates=new Map(),managerShiftDayErrors=new Map();
 async function hydrateManagerShifts(date=managerShiftKey()){
   const requestToken=++managerShiftRequestToken;
   managerShiftDayStates.set(date,'loading');renderManagerShiftBoard();
   try{
     const [staffData,shiftData]=await Promise.all([managerReadJson('/api/schedule/staff?date='+encodeURIComponent(date)),managerReadJson(`/api/schedule/shifts?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`),loadManagerTourRange(date,date)]);
-    if(!Array.isArray(staffData.staff)||!Array.isArray(shiftData.shifts))throw new Error('invalid_schedule');
+    if(!Array.isArray(staffData.staff))throw Object.assign(new Error('invalid_roster'),{requestUrl:'/api/schedule/staff'});
+    if(!Array.isArray(shiftData.shifts))throw Object.assign(new Error('invalid_shifts'),{requestUrl:'/api/schedule/shifts'});
     if(requestToken!==managerShiftRequestToken||date!==managerShiftKey())return false;managerScheduleStaff=staffData.staff||[];guides=mergeManagerGuideRoster(managerScheduleStaff,guides);const historicalStaffIds=new Set((shiftData.shifts||[]).map(shift=>Number(shift.staffId)));managerScheduleStaff=managerScheduleStaff.map(row=>historicalStaffIds.has(Number(row.staffId))?{...row,isActive:true}:row);guides=mergeManagerGuideRoster(managerScheduleStaff,guides);managerRoster=authoritativeManagerRoster(managerScheduleStaff);
     managerStaffShifts=managerStaffShifts.filter(rec=>rec.date!==date);
     for(const shift of shiftData.shifts||[]){
@@ -1828,7 +1831,7 @@ async function hydrateManagerShifts(date=managerShiftKey()){
     managerShiftDayStates.set(date,'ready');
     const training=document.getElementById('homeTrainingCount');if(training)training.textContent=String(managerScheduleStaff.filter(staff=>staff.isActive&&staff.guideLevelCode==='training').length);
     renderManagerShiftBoard();return true;
-  }catch{if(requestToken===managerShiftRequestToken){managerShiftDayStates.set(date,'error');renderManagerShiftBoard();}return false;}
+  }catch(error){if(requestToken===managerShiftRequestToken){const path=String(error?.requestUrl||'').split('?')[0],source=path==='/api/schedule/staff'?'Roster':path==='/api/schedule/shifts'?'Shifts':path==='/api/tours'?'Tours':'Render';managerShiftDayErrors.set(date,'shiftSchedule'+source+'Failed');managerShiftDayStates.set(date,'error');console.warn('Schedule load failed',{source,status:error?.status||null});renderManagerShiftBoard();}return false;}
 }
 async function persistManagerShift(rec){
   if(!rec)return false;
@@ -2511,10 +2514,18 @@ function managerShiftSegments(rec){
   return [...tasks,...assigned].sort((a,b)=>a.start.localeCompare(b.start));
 }
 function renderManagerShiftBoard(){
-  const board=document.getElementById('managerShiftBoard');if(!board)return;const key=managerShiftKey();const dayRecords=managerStaffShifts.filter(x=>x.date===key);const guideRecords=dayRecords.filter(x=>!isManagerPerson(x.name));const managerRecords=dayRecords.filter(x=>isManagerPerson(x.name));
+  const board=document.getElementById('managerShiftBoard');if(!board)return;const key=managerShiftKey();
   const dateControl=document.getElementById('shiftDayLabel');if(dateControl){dateControl.value=key;dateControl.setAttribute('aria-label',currentLang==='ja'?'スケジュール日':'Schedule date');}
   const state=managerShiftDayStates.get(key)||'loading';
-  if(state!=='ready'){renderOpenTours();board.innerHTML=`<div class="empty-compact" role="status">${t(state==='error'?'todayLoadFailed':'todayLoading')}${state==='error'?`<button type="button" class="mini-button" data-retry-day-schedule>${t('retrySchedule')}</button>`:''}</div>`;board.querySelector('[data-retry-day-schedule]')?.addEventListener('click',()=>hydrateManagerShifts(managerShiftKey()));return;}
+  for(const id of ['sbScheduled','sbStore','sbDirect','sbOff'])document.getElementById(id)?.setAttribute('aria-busy',String(state!=='ready'));
+  if(state!=='ready'){
+    for(const id of ['sbScheduled','sbStore','sbDirect','sbOff']){const value=document.getElementById(id);if(value)value.textContent='—';}
+    const requests=document.getElementById('shiftRequestList'),requestCount=document.getElementById('shiftRequestCount');
+    if(requests)requests.innerHTML=`<div class="empty-compact" role="status">${t('shiftRequestsWaiting')}</div>`;
+    if(requestCount)requestCount.textContent='—';document.getElementById('shiftRequestPool')?.classList?.remove('is-empty');
+    renderOpenTours();board.innerHTML=`<div class="empty-compact" role="status">${t(state==='error'?(managerShiftDayErrors.get(key)||'shiftScheduleRenderFailed'):'todayLoading')}${state==='error'?`<button type="button" class="mini-button" data-retry-day-schedule>${t('retrySchedule')}</button>`:''}</div>`;board.querySelector('[data-retry-day-schedule]')?.addEventListener('click',()=>hydrateManagerShifts(managerShiftKey()));return;
+  }
+  const dayRecords=managerStaffShifts.filter(row=>row.date===key),guideRecords=dayRecords.filter(row=>!isManagerPerson(row.name)),managerRecords=dayRecords.filter(row=>isManagerPerson(row.name));
   document.getElementById('sbScheduled').textContent=guideRecords.length;document.getElementById('sbStore').textContent=guideRecords.filter(x=>x.mode==='store').length;document.getElementById('sbDirect').textContent=guideRecords.filter(x=>x.mode==='direct').length;document.getElementById('sbOff').textContent=Math.max(0,guides.length-guideRecords.length);const nav=document.getElementById('shiftNavCount');if(nav)nav.textContent=dayRecords.length;
   renderOpenTours();renderShiftRequestsPool();
   const hourLabels=Array.from({length:15},(_,i)=>`<span style="left:${(i/14)*100}%">${String(i+8).padStart(2,'0')}:00</span>`).join('');let html=`<div class="sb-hours"><div class="sb-name-head">${currentLang==='ja'?'チーム':'Team'}</div><div class="sb-hour-grid">${hourLabels}</div></div>`;

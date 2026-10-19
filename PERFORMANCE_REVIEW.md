@@ -201,3 +201,46 @@ the current user's assigned tours, as its existing description states; its All
 calendar can include unassigned team tours. That filter difference alone is not
 treated as missing server data. A live instance must still be checked with the
 specific dates/filters in the original report before separately authorized rollout.
+
+## Follow-up: staff roster stalls after the first deployment
+
+The October 19 screenshots exposed a remaining expensive GET:
+`/api/schedule/staff?date=2026-10-19`. `staffSelectorRows` called
+`refreshCurrentGuideLevels`, which initialized training and updated level projections
+for every guide profile, including inactive profiles, under the existing write lock.
+The date route then repeated the entire roster whenever any shift existed, and
+profile photos were fetched separately per person. The earlier browser fixture
+returned this roster immediately, so it did not exercise this server bottleneck.
+
+A full-schema PostgreSQL fixture with 13 profiles and two shifts reproduced **589
+driver calls**, including **328 write/transaction/lock-control calls**, before this
+follow-up. The same dated GET now uses **six driver calls and zero writes**:
+session, roster and historical-shift IDs, each with adapter session setup. Missing
+inactive historical staff can require one additional bounded roster read. Effective
+current levels and validated photos are projected in the roster SELECT; ordinary
+mutations retain their original global write safety. No migration is required.
+An existing unmatched parenthesis in the optional role filter was also corrected.
+
+Loading/error counters now show em dashes instead of loaded zeros, shift requests
+show an explicit waiting message, and failures identify roster/shifts/tours versus
+rendering. Retry remains available; the 12-second limit was not increased.
+
+Added regression coverage executes the actual HTTP handlers and PostgreSQL adapter,
+checks company/private-field/photo isolation, current versus future level dates,
+inactive historical staff, no training writes, and SQLite/PostgreSQL projection
+equivalence including optional role filters. A fresh Edge browser renders the real
+staff and shift endpoints with 25 ms synthetic latency per driver call; optional
+APIs remain synthetic. It verifies two shift bars, correct counters and no page
+errors. `../ui-evidence/staff-roster-correction.png` is synthetic evidence.
+
+Read-only hosted diagnostics found 13 profiles but only four active roster rows;
+the all-profile refresh still visited inactive guides. The new joined projection
+executes successfully on hosted PostgreSQL. No protected live HTTP 200 or signed-in
+browser acceptance is claimed: the available browser session redirects to login.
+Logs contained no server errors during the reported interval, so a specific live
+timeout response/status was not captured. Query-count reproduction and the exact
+blocking code path support this diagnosis; the local latency test is not a hosted
+speedup measurement. Production business data was not changed for diagnosis/tests.
+
+Follow-up validation on Node 24.21: **35 passed, zero failed/skipped**; server
+syntax and whitespace checks passed. Full output: `../roster-correction-tests.txt`.

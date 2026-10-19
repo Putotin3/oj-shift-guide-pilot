@@ -401,42 +401,43 @@ async function backfillStaffRecords() {
 }
 
 async function staffSelectorRows(companyId, options = {}) {
-  // Keep the roster projection in sync with the append-only level history so
-  // Guide Details and schedule labels reflect a just-saved level immediately.
-  (await refreshCurrentGuideLevels(companyId));
+  // A roster GET projects the effective level; it must not initialize training
+  // or materialize level changes under the global write lock for every person.
   const activeOnly = options?.activeOnly !== false;
   const roles = Array.isArray(options?.roles) && options.roles.length ? options.roles : null;
   const sql = `SELECT sr.id staffId,sr.user_id userId,COALESCE(u.display_name,sr.display_name) displayName,COALESCE(u.role,sr.role) role,
-      sr.guide_level_id guideLevelId,sr.is_active isActive,u.is_active userIsActive,u.email,
-      gl.code guideLevelCode,gl.name_en guideLevelEn,gl.name_ja guideLevelJa,gl.visible_hourly_rate_yen guideLevelRate
+      COALESCE(glh.guide_level_id,sr.guide_level_id) guideLevelId,sr.is_active isActive,u.is_active userIsActive,u.email,
+      gl.code guideLevelCode,gl.name_en guideLevelEn,gl.name_ja guideLevelJa,gl.visible_hourly_rate_yen guideLevelRate,pf.id photoFileId
     FROM staff_records sr
     LEFT JOIN users u ON u.id=sr.user_id
-    LEFT JOIN guide_levels gl ON gl.id=sr.guide_level_id
-    WHERE sr.company_id=? ${activeOnly ? 'AND sr.is_active=1 AND (sr.user_id IS NULL OR u.is_active=1)' : ''} ${roles ? `AND (u.role IN (${roles.map(() => '?').join(',')}) OR (u.id IS NULL AND sr.role IN (${roles.map(() => '?').join(',')}))` : ''}
+    LEFT JOIN guide_level_history glh ON glh.id=(SELECT h.id FROM guide_level_history h
+      WHERE h.company_id=sr.company_id AND h.user_id=sr.user_id AND h.effective_from<=?
+        AND COALESCE(u.role,sr.role) IN ('guide','training_guide')
+      ORDER BY h.effective_from DESC,h.id DESC LIMIT 1)
+    LEFT JOIN guide_levels gl ON gl.id=COALESCE(glh.guide_level_id,sr.guide_level_id)
+    LEFT JOIN staff_profiles sp ON sp.user_id=sr.user_id AND sp.company_id=sr.company_id
+    LEFT JOIN files pf ON pf.id=sp.photo_file_id AND pf.company_id=sr.company_id AND pf.purpose=?
+    WHERE sr.company_id=? ${activeOnly ? 'AND sr.is_active=1 AND (sr.user_id IS NULL OR u.is_active=1)' : ''} ${roles ? `AND (u.role IN (${roles.map(() => '?').join(',')}) OR (u.id IS NULL AND sr.role IN (${roles.map(() => '?').join(',')})))` : ''}
     ORDER BY CASE WHEN COALESCE(u.role,sr.role)='manager' THEN 0 ELSE 1 END,COALESCE(u.display_name,sr.display_name),sr.id`;
   const roleArgs = roles ? [...roles, ...roles] : [];
-  const rows = roles ? (await db.prepare(sql).all(companyId, ...roleArgs)) : (await db.prepare(sql).all(companyId));
+  const rows = await db.prepare(sql).all(tokyoDateString(),PROFILE_PHOTO_PURPOSE,companyId,...roleArgs);
   const seenUsers = new Set();
-  return (await mapAsync(rows.filter(row => {
+  return rows.filter(row => {
     if (row.userId === null) return true;
     const key = Number(row.userId);
     if (seenUsers.has(key)) return false;
     seenUsers.add(key);
     return true;
-  }), async row => ({
-    staffId: Number(row.staffId),
-    userId: row.userId === null ? null : Number(row.userId),
-    displayName: row.displayName,
-    role: row.role,
+  }).map(row => ({
+    staffId: Number(row.staffId),userId: row.userId === null ? null : Number(row.userId),
+    displayName: row.displayName,role: row.role,
     guideLevelId: row.guideLevelId === null ? null : Number(row.guideLevelId),
-    guideLevelCode: row.guideLevelCode || null,
-    guideLevelEn: row.guideLevelEn || null,
-    guideLevelJa: row.guideLevelJa || null,
+    guideLevelCode: row.guideLevelCode || null,guideLevelEn: row.guideLevelEn || null,guideLevelJa: row.guideLevelJa || null,
     guideLevelRate: row.guideLevelRate === null ? null : Number(row.guideLevelRate),
     isActive: Boolean(row.isActive) && (row.userId === null || Boolean(row.userIsActive)),
     hasLogin: row.userId !== null && !!row.email,
-    photoUrl: (await profilePhotoReference(row.userId, companyId))
-  })));
+    photoUrl: row.photoFileId ? `/api/profile/photos/${Number(row.userId)}?v=${Number(row.photoFileId)}` : null
+  }));
 }
 
 // -----------------------------------------------------------------------------
@@ -5562,9 +5563,10 @@ return json(res,response.statusCode,response.body);
        let staff=(await staffSelectorRows(s.company_id,{activeOnly:true}));
        if(all&&viewedDate){
          const historicalIds=new Set((await db.prepare(`SELECT DISTINCT staff_id FROM shifts WHERE company_id=? AND work_date=? AND staff_id IS NOT NULL AND status='scheduled'`).all(s.company_id,viewedDate)).map(row=>Number(row.staff_id)));
+         const present=new Set(staff.map(row=>Number(row.staffId)));
+         for(const id of present)historicalIds.delete(id);
          if(historicalIds.size){
            const historical=(await staffSelectorRows(s.company_id,{activeOnly:false})).filter(row=>historicalIds.has(Number(row.staffId)));
-           const present=new Set(staff.map(row=>Number(row.staffId)));
            staff=staff.concat(historical.filter(row=>!present.has(Number(row.staffId))));
          }
        }

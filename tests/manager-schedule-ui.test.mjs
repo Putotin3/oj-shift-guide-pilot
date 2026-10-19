@@ -13,12 +13,12 @@ function fixture() {
   const globals = { document: { getElementById: node, querySelectorAll: () => [] },
     managerTours: [], managerStaffShifts: [], managerTourDate: new Date(2026,9,19), managerShiftDate: new Date(2026,9,19),
     managerTourLoadSequence: 0, managerTourDateTokens: new Map(), managerTourTypeColors: {}, managerTourRangeRequests: new Map(),
-    managerScheduleStaff: [], guides: [], managerRoster: [], managerShiftRequestToken: 0, managerShiftDayStates: new Map(), managerTourDayStates: new Map(),
+    managerScheduleStaff: [], guides: [], managerRoster: [], managerShiftRequestToken: 0, managerShiftDayStates: new Map(), managerShiftDayErrors: new Map(), managerTourDayStates: new Map(),
     managerSessionRole: 'manager', currentLang: 'en', managerTodayLoadSequence: 0, todayShiftLoadState: 'loading',
     managerTodayRequest: null, managerAssignmentRequests: new Map(), liveTodayGuides: null,
     AbortController, setTimeout, clearTimeout,
   };
-  const { context: c } = pageFunctions('manager.html', globals);
+  const { context: c } = pageFunctions('manager.html', globals), renderBoard=c.renderManagerShiftBoard;
   for (const name of ['renderManagerTours','renderManagerShiftBoard','showToast','persistManagerSchedule','closeDrawer','renderToday','updateWorkingNowCard']) c[name] = () => {};
   c.managerShiftKey = () => '2026-10-19';
   c.managerTokyoTodayKey = () => '2026-10-19';
@@ -31,7 +31,7 @@ function fixture() {
   c.shiftTimeMinutes = time => Number(time.split(':')[0])*60+Number(time.split(':')[1]);
   c.clamp = (n,min,max) => Math.min(max,Math.max(min,n));
   c.segmentSeq = 1;
-  return { c, node };
+  return { c, node, renderBoard };
 }
 const food = { id: 11, tourDate: '2026-10-19', startTime: '17:00', endTime: '20:15', title: 'Food Tour', tourType: 'food', guestCount: 0, guideNames: ['Leader'], version: 2 };
 const bar = { ...food, id: 12, title: 'Bar Hopping', tourType: 'bar', guideNames: [] };
@@ -148,4 +148,26 @@ test('malformed Today responses stop loading and concurrent Today loads share on
   await Promise.all([first,second]);
   assert.equal(calls,1);
   assert.equal(c.todayShiftLoadState,'error');
+});
+
+test('staff counters and requests never claim loaded zeros while schedule is loading or failed',()=>{
+  const {c,node,renderBoard}=fixture();
+  for(const state of ['loading','error']) {
+    c.managerShiftDayStates.set('2026-10-19',state);
+    for(const id of ['sbScheduled','sbStore','sbDirect','sbOff'])node(id).textContent='0';
+    renderBoard();
+    for(const id of ['sbScheduled','sbStore','sbDirect','sbOff'])assert.equal(node(id).textContent,'—');
+    assert(node('shiftRequestList').innerHTML.includes('role="status"'));
+    assert(!node('shiftRequestList').innerHTML.includes('noShiftRequestsToday'));
+  }
+});
+
+test('staff schedule failure identifies the failed roster request and HTTP status',async()=>{
+  const {c}=fixture(),warnings=[];
+  c.console={warn:(...args)=>warnings.push(args)};
+  c.fetch=async url=>url.startsWith('/api/schedule/staff')?{ok:false,status:503}:{ok:true,json:async()=>url.startsWith('/api/tours')?{tours:[]}:{shifts:[]}};
+  assert.equal(await c.hydrateManagerShifts('2026-10-19'),false);
+  assert.equal(c.managerShiftDayStates.get('2026-10-19'),'error');
+  assert.equal(c.managerShiftDayErrors.get('2026-10-19'),'shiftScheduleRosterFailed');
+  assert.deepEqual(plain(warnings[0][1]),{source:'Roster',status:503});
 });
