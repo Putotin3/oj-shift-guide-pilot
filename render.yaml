@@ -23,6 +23,10 @@ services:
         value: "0"
       - key: GUIDEPAY_LINE_ENABLED
         value: "0"
+      - key: GUIDEPAY_LINE_RECEIVE_ENABLED
+        value: "0"
+      - key: GUIDEPAY_LINE_SEND_ENABLED
+        value: "0"
       - key: SUPABASE_DB_URL
         sync: false
       - key: SUPABASE_DB_CA

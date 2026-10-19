@@ -47,6 +47,11 @@ Provide server-only `SUPABASE_DB_URL`, `SUPABASE_DB_CA` (full PEM), `SUPABASE_UR
 `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_STORAGE_BUCKET`. Never commit real values.
 The app host receives the restricted runtime DB login, not the operator DB login.
 
+The locally prepared verified LINE integration requires additive migration 003
+before its matching runtime can start. All LINE flags remain off. See
+[LINE_INTEGRATION_REVIEW.md](LINE_INTEGRATION_REVIEW.md) for tests, private grants,
+the explicit worker, later own-account testing and rollback compatibility.
+
 Free hosting sleeps after inactivity; data/files persist in Supabase. This is a tester
 pilot with hosted HTTPS/cookie/mobile/recovery acceptance still required. No paid disk,
 Render database, scheduled worker or upgrade is included. Auto-deploy is disabled.

@@ -7,7 +7,10 @@ import { startSessionMaintenance } from './lib/session-maintenance.mjs';
 import { mapAsync, forEachAsync, filterAsync, someAsync, findAsync } from './lib/async-collections.mjs';
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { loadBokunConfig, bokunPublicConfig, createBokunTransport, applyBokunEvents, isValidBokunProductId } from './lib/bokun.mjs';
-import { loadLineConfig, linePublicConfig, createLineTransport, isValidLineUserId, maskLineUserId, lineMessageText } from './lib/line.mjs';
+import {createLineLiveTransport} from './lib/line.mjs';
+import {loadVerifiedLineConfig} from './lib/line-config.mjs';
+import {createLineIntegration} from './lib/line-integration.mjs';
+import {readLineRawBody} from './lib/line-security.mjs';
 import { createLoginLimiter, verifyPassword } from './lib/auth-security.mjs';
 import { assertSupportedRuntime } from './lib/runtime-policy.mjs';
 import { assertTestFixturePolicy } from './lib/test-fixture-policy.mjs';
@@ -74,7 +77,7 @@ if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
 assertTestFixturePolicy(process.env, DATA_DIR, __dirname);
 const db = createPostgresDatabaseFromEnv();
 const postgresMigration=await db.prepare('SELECT version,name,sha256 FROM postgres_schema_migrations ORDER BY version').all();
-const expectedMigrationFiles=["001_sqlite35_baseline.sql","002_fractional_review_snapshots.sql"];
+const expectedMigrationFiles=["001_sqlite35_baseline.sql","002_fractional_review_snapshots.sql","003_verified_line_integration.sql"];
 if(postgresMigration.length!==expectedMigrationFiles.length||postgresMigration.some((row,index)=>{
   const file=expectedMigrationFiles[index],name=file.slice(4,-4);
   const hash=createHash('sha256').update(readFileSync(join(__dirname,'migrations/postgres',file))).digest('hex');
@@ -92,8 +95,9 @@ const GUIDE_ONLY_LEVELS = new Set(['training', 'trained', 'expert', 'leader']);
 const TRUST_PROXY = process.env.GUIDEPAY_TRUST_PROXY === '1';
 const BOKUN_CONFIG = loadBokunConfig(process.env);
 const BOKUN_TRANSPORT = createBokunTransport(BOKUN_CONFIG);
-const LINE_CONFIG = loadLineConfig(process.env);
-const LINE_TRANSPORT = createLineTransport(LINE_CONFIG);
+const LINE_CONFIG=loadVerifiedLineConfig(process.env);
+const LINE_TRANSPORT=LINE_CONFIG.configured&&LINE_CONFIG.sendEnabled&&LINE_CONFIG.transport==='live'?createLineLiveTransport(LINE_CONFIG):null;
+const LINE_INTEGRATION=createLineIntegration({db,config:LINE_CONFIG,transport:LINE_TRANSPORT});
 
 const ROLE_PERMISSIONS = {
   manager: [
@@ -831,128 +835,12 @@ async function createNotification({companyId,userId,type,titleEn,bodyEn,titleJa,
   const title=titleEn||titleJa||type,body=bodyEn||bodyJa||'';
   const r=(await db.prepare(`INSERT OR IGNORE INTO notifications(company_id,user_id,type,title,body,related_type,related_id,title_en,body_en,title_ja,body_ja,actor_user_id,event_key,priority)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(companyId,userId,type,title,body,relatedType,relatedId,titleEn||title,bodyEn||body,titleJa||title,bodyJa||body,actorUserId,eventKey,priority));
-  if(r.changes>0)(await queueLineDelivery(Number(r.lastInsertRowid)));
+
   return r.changes>0;
 }
 
-// --- Part 25: LINE delivery (official Messaging API push only) ---
-// LINE identity never grants any permission: linking only works from an
-// authenticated staff session, and delivery is a pure fan-out of existing
-// in-app notifications plus fixed-template Tokyo-time reminders.
-const LINE_ASSIGNMENT_TYPES=new Set(['schedule_published','shift_assigned','shift_changed','shift_cancelled','tour_assigned','tour_changed','tour_cancelled','tour_unassigned']);
-const LINE_NOTICE_TYPES=new Set(['manager_notice','shift_request','bokun_sync']);
-function lineCategoryForType(type){if(LINE_ASSIGNMENT_TYPES.has(type))return 'assignments';if(LINE_NOTICE_TYPES.has(type))return 'notices';return null;}
-async function lineLinkForUser(companyId,userId){return (await db.prepare('SELECT * FROM line_recipient_links WHERE company_id=? AND user_id=? AND is_active=1').get(companyId,Number(userId)))||null;}
-function lineCategoryEnabled(link,category){if(category==='assignments')return Boolean(Number(link.notify_assignments));if(category==='notices')return Boolean(Number(link.notify_notices));if(category==='request_window')return Boolean(Number(link.notify_request_window));return false;}
-async function queueLineDelivery(notificationId){
-  // Failure isolation: never let LINE bookkeeping break a core transaction.
-  try{await db.savepoint(async()=>{
-    if(!LINE_CONFIG.enabled||!LINE_CONFIG.configured||!LINE_TRANSPORT)return;
-    const row=(await db.prepare('SELECT * FROM notifications WHERE id=?').get(notificationId));
-    if(!row)return;
-    const category=lineCategoryForType(row.type);
-    if(!category)return;
-    const link=(await lineLinkForUser(row.company_id,row.user_id));
-    if(!link||!lineCategoryEnabled(link,category))return;
-    const eventKey=`line:${row.event_key??`n${row.id}`}`;
-    (await db.prepare(`INSERT OR IGNORE INTO line_deliveries(company_id,user_id,notification_id,event_key,category,status)
-      VALUES(?,?,?,?,?,'pending')`).run(row.company_id,row.user_id,row.id,eventKey,category));
-    scheduleLineFlush();
-  });}catch{}
-}
-let lineFlushScheduled=false;
-function scheduleLineFlush(){
-  if(lineFlushScheduled)return;
-  lineFlushScheduled=true;
-  void db.defer(async()=>{lineFlushScheduled=false;await flushLineDeliveries();}).catch(()=>{lineFlushScheduled=false;operationalLog('warn','line_flush_deferred',{category:'database_error'});});
-}
-async function flushLineDeliveries(){
-  const rows=(await db.prepare(`SELECT d.*,l.line_user_id FROM line_deliveries d
-    JOIN users u ON u.id=d.user_id AND u.is_active=1 AND u.company_id=d.company_id
-    JOIN line_recipient_links l ON l.company_id=d.company_id AND l.user_id=d.user_id AND l.is_active=1
-    WHERE d.status IN ('pending','failed') AND d.attempts<5 ORDER BY d.id LIMIT 50`).all());
-  for(const row of rows){
-    try{
-      const link=(await lineLinkForUser(row.company_id,row.user_id));
-      if(!link||!lineCategoryEnabled(link,row.category)){
-        (await db.prepare("UPDATE line_deliveries SET status='skipped',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status<>'sent'").run(row.id));
-        continue;
-      }
-      let title,body;
-      if(row.notification_id!==null){
-        const n=(await db.prepare('SELECT * FROM notifications WHERE id=?').get(row.notification_id));
-        if(!n){(await db.prepare("UPDATE line_deliveries SET status='skipped',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(row.id));continue;}
-        const ja=(await userLanguage(row.user_id))!=='en';
-        title=ja?(n.title_ja||n.title):(n.title_en||n.title);
-        body=ja?(n.body_ja||n.body):(n.body_en||n.body);
-      }else{
-        const payload=JSON.parse(row.payload_json||'{}');
-        const ja=(await userLanguage(row.user_id))!=='en';
-        title=ja?payload.titleJa:payload.titleEn;
-        body=ja?payload.bodyJa:payload.bodyEn;
-      }
-      if(!title&&!body){(await db.prepare("UPDATE line_deliveries SET status='skipped',updated_at=CURRENT_TIMESTAMP WHERE id=?").run(row.id));continue;}
-      await LINE_TRANSPORT.push(row.line_user_id,lineMessageText({title,body}));
-      (await db.prepare("UPDATE line_deliveries SET status='sent',attempts=attempts+1,error_code=NULL,sent_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(row.id));
-    }catch(error){
-      // Record and move on; core data is untouched and later flushes retry safely.
-      const code=String(error?.lineCode||'api_failure');
-      try{(await db.prepare("UPDATE line_deliveries SET status='failed',attempts=attempts+1,error_code=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(code,row.id));}catch{}
-    }
-  }
-}
-function tokyoDateShift(dateString,days){
-  const [y,m,d]=String(dateString).slice(0,10).split('-').map(Number);
-  const t=new Date(Date.UTC(y,m-1,d+days));
-  return `${t.getUTCFullYear()}-${String(t.getUTCMonth()+1).padStart(2,'0')}-${String(t.getUTCDate()).padStart(2,'0')}`;
-}
-async function enqueueLineReminder({companyId,userId,eventKey,category,titleEn,bodyEn,titleJa,bodyJa}){
-  try{await db.savepoint(async()=>{
-    const r=(await db.prepare(`INSERT OR IGNORE INTO line_deliveries(company_id,user_id,notification_id,event_key,category,payload_json,status)
-      VALUES(?,?,NULL,?,?,?,'pending')`).run(companyId,Number(userId),eventKey,category,
-      JSON.stringify({titleEn,bodyEn,titleJa,bodyJa})));
-    if(r.changes>0)scheduleLineFlush();
-  });}catch{}
-}
-async function dispatchDueLineReminders(companyId){
-  // Asia/Tokyo business time; tokyoDateString honours GUIDEPAY_TODAY for tests.
-  try{await db.savepoint(async()=>{
-    if(!LINE_CONFIG.enabled||!LINE_CONFIG.configured||!LINE_TRANSPORT)return;
-    const today=tokyoDateString(),tomorrow=tokyoDateShift(today,1);
-    const links=(await db.prepare(`SELECT l.*,u.role FROM line_recipient_links l JOIN users u ON u.id=l.user_id AND u.is_active=1 AND u.company_id=l.company_id WHERE l.company_id=? AND l.is_active=1`).all(companyId));
-    for(const link of links){
-      if(Number(link.notify_assignments)){
-        const shiftCount=Number((await db.prepare(`SELECT COUNT(*) c FROM shifts sh JOIN schedule_periods p ON p.id=sh.schedule_period_id
-          WHERE sh.company_id=? AND sh.user_id=? AND sh.status='scheduled' AND sh.work_date=? AND p.status='published'`).get(companyId,link.user_id,tomorrow)).c);
-        const tourCount=Number((await db.prepare(`SELECT COUNT(*) c FROM tour_assignments ta JOIN tours t ON t.id=ta.tour_id
-          JOIN schedule_periods p ON p.id=t.schedule_period_id
-          WHERE t.company_id=? AND ta.user_id=? AND t.tour_date=? AND t.status<>'cancelled' AND p.status='published'`).get(companyId,link.user_id,tomorrow)).c);
-        if(shiftCount+tourCount>0){
-          const total=shiftCount+tourCount;
-          (await enqueueLineReminder({companyId,userId:link.user_id,eventKey:`line-remind:assignment:${tomorrow}:u${link.user_id}`,category:'assignments',
-            titleEn:'Work tomorrow',bodyEn:`You have ${total} assignment${total===1?'':'s'} tomorrow (${tomorrow}). Check your schedule in OJ-Shift.`,
-            titleJa:'明日の勤務があります',bodyJa:`明日 (${tomorrow}) の担当は${total}件です。OJ-Shiftでシフトをご確認ください。`}));
-        }
-      }
-      if(Number(link.notify_request_window)&&(link.role==='guide'||link.role==='training_guide')){
-        const month=monthAfter(today),cycle=(await requestCycleInfo(companyId,month));
-        if(cycle){
-          const openDate=String(cycle.requestOpenAt||'').slice(0,10),closeDate=String(cycle.requestCloseAt||'').slice(0,10);
-          let kind=null;
-          if(openDate&&today===openDate)kind='open';
-          else if(closeDate&&today===closeDate)kind='deadline';
-          if(kind){
-            (await enqueueLineReminder({companyId,userId:link.user_id,eventKey:`line-remind:request-window:${month}:${kind}:u${link.user_id}`,category:'request_window',
-              titleEn:kind==='open'?'Shift requests are open':'Shift requests close today',
-              bodyEn:kind==='open'?`The request window for ${month} is open until ${closeDate}. Submit your availability in OJ-Shift.`:`Today is the last day to submit shift requests for ${month}.`,
-              titleJa:kind==='open'?'シフト希望の受付が開始されました':'シフト希望の受付は本日まで',
-              bodyJa:kind==='open'?`${month} のシフト希望受付は ${closeDate} までです。OJ-Shiftからご提出ください。`:`${month} のシフト希望の提出締切は本日です。`}));
-          }
-        }
-      }
-    }
-  });}catch{}
-}
+// Verified LINE delivery uses an explicit durable outbox, never arbitrary notification bodies.
+// Legacy pasted-ID links and their old queue are intentionally not consumed.
 async function companyUsers(companyId,roles=null){
   if(Array.isArray(roles)&&roles.length){const q=roles.map(()=>'?').join(',');return (await db.prepare(`SELECT id,display_name,role FROM users WHERE company_id=? AND is_active=1 AND role IN (${q})`).all(companyId,...roles));}
   return (await db.prepare('SELECT id,display_name,role FROM users WHERE company_id=? AND is_active=1').all(companyId));
@@ -980,7 +868,9 @@ function workBoardTrackedChange(before,after,beforeAssigneeIds,afterAssigneeIds)
   return null;
 }
 async function notifySchedulePublished(companyId,periodRow,actorUserId=null){
-  if(!periodRow)return;for(const user of (await companyUsers(companyId,['guide','training_guide'])))(await createNotification({companyId,userId:user.id,type:'schedule_published',titleEn:'New schedule published',bodyEn:`Your ${periodRow.month} work schedule is now available.`,titleJa:'新しいシフトが公開されました',bodyJa:`${periodRow.month} の勤務シフトが公開されました。`,relatedType:'schedule_period',relatedId:Number(periodRow.id),actorUserId,eventKey:`schedule-published:${periodRow.id}:u${user.id}`,priority:'high'}));
+  if(!periodRow)return;
+  if(typeof LINE_INTEGRATION!=='undefined')await LINE_INTEGRATION.publish(companyId,Number(periodRow.id));
+  for(const user of (await companyUsers(companyId,['guide','training_guide'])))(await createNotification({companyId,userId:user.id,type:'schedule_published',titleEn:'New schedule published',bodyEn:`Your ${periodRow.month} work schedule is now available.`,titleJa:'新しいシフトが公開されました',bodyJa:`${periodRow.month} の勤務シフトが公開されました。`,relatedType:'schedule_period',relatedId:Number(periodRow.id),actorUserId,eventKey:`schedule-published:${periodRow.id}:u${user.id}`,priority:'high'}));
 }
 async function notifyReviewCycleTransition(companyId,cycle,status,actorUserId){
   const guide=(await db.prepare('SELECT id FROM users WHERE id=? AND company_id=? AND is_active=1').get(cycle.guide_id,companyId));
@@ -1007,6 +897,7 @@ async function dispatchDueTrainingNotifications(companyId){
 }
 function shiftChangedMeaningfully(before,after){if(!before||!after)return true;const keys=['workDate','startTime','endTime','locationMode','note','status'];if(keys.some(k=>String(before[k]??'')!==String(after[k]??'')))return true;return JSON.stringify(before.tasks||[])!==JSON.stringify(after.tasks||[]);}
 async function notifyShiftChange(companyId,before,after,actorUserId,kind='update'){
+  if(typeof LINE_INTEGRATION!=='undefined')await LINE_INTEGRATION.recordShiftChange(companyId,before,after,kind);
   const ref=after||before;if(!ref)return;if((after?.scheduleStatus||before?.scheduleStatus)!=='published')return;const userId=Number(ref.userId);if(!userId||userId===Number(actorUserId))return;
   if(kind==='delete'){(await createNotification({companyId,userId,type:'shift_cancelled',titleEn:'Shift removed',bodyEn:`Your shift on ${before.workDate} (${before.startTime}–${before.endTime}) was removed.`,titleJa:'シフトが削除されました',bodyJa:`${before.workDate} ${before.startTime}～${before.endTime} のシフトが削除されました。`,relatedType:'shift',relatedId:Number(before.id),actorUserId,eventKey:`shift:${before.id}:deleted:v${after?.version||before.version||1}:u${userId}`,priority:'high'}));return;}
   if(!before){(await createNotification({companyId,userId,type:'shift_assigned',titleEn:'New shift assigned',bodyEn:`${after.workDate} · ${after.startTime}–${after.endTime}`,titleJa:'新しいシフトが追加されました',bodyJa:`${after.workDate} · ${after.startTime}～${after.endTime}`,relatedType:'shift',relatedId:Number(after.id),actorUserId,eventKey:`shift:${after.id}:v${after.version}:u${userId}`,priority:'high'}));return;}
@@ -1014,6 +905,7 @@ async function notifyShiftChange(companyId,before,after,actorUserId,kind='update
 }
 function tourCoreChanged(before,after){if(!before||!after)return true;return ['title','tourDate','startTime','endTime','guestCount','meetingPoint','status','note','tourType'].some(k=>String(before[k]??'')!==String(after[k]??''));}
 async function notifyTourChange(companyId,before,after,actorUserId,kind='update'){
+  if(typeof LINE_INTEGRATION!=='undefined')await LINE_INTEGRATION.recordTourChange(companyId,before,after);
   const ref=after||before;if(!ref)return;if((after?.scheduleStatus||before?.scheduleStatus)!=='published')return;const beforeMap=new Map((before?.assignments||[]).map(a=>[Number(a.userId),a])),afterMap=new Map((after?.assignments||[]).map(a=>[Number(a.userId),a])),tourId=Number(ref.id),version=Number(after?.version||before?.version||1);
   if(kind==='cancel'){for(const userId of beforeMap.keys())if(userId!==Number(actorUserId))(await createNotification({companyId,userId,type:'tour_cancelled',titleEn:'Tour cancelled',bodyEn:`${before.tourDate} ${before.startTime} · ${before.title}`,titleJa:'ツアーがキャンセルされました',bodyJa:`${before.tourDate} ${before.startTime} · ${before.title}`,relatedType:'tour',relatedId:tourId,actorUserId,eventKey:`tour:${tourId}:cancel:v${version}:u${userId}`,priority:'high'}));return;}
   for(const userId of afterMap.keys()){if(userId===Number(actorUserId))continue;if(!beforeMap.has(userId))(await createNotification({companyId,userId,type:'tour_assigned',titleEn:'New tour assigned',bodyEn:`${after.tourDate} ${after.startTime} · ${after.title}`,titleJa:'新しいツアーがアサインされました',bodyJa:`${after.tourDate} ${after.startTime} · ${after.title}`,relatedType:'tour',relatedId:tourId,actorUserId,eventKey:`tour:${tourId}:assigned:v${version}:u${userId}`,priority:'high'}));else if(tourCoreChanged(before,after))(await createNotification({companyId,userId,type:'tour_changed',titleEn:'Tour details changed',bodyEn:`${after.tourDate} ${after.startTime} · ${after.title}`,titleJa:'ツアー内容が変更されました',bodyJa:`${after.tourDate} ${after.startTime} · ${after.title}`,relatedType:'tour',relatedId:tourId,actorUserId,eventKey:`tour:${tourId}:changed:v${version}:u${userId}`,priority:'high'}));}
@@ -3209,6 +3101,11 @@ const server = http.createServer((req,res)=>db.withRequest(async()=>{
     res.setHeader('Content-Security-Policy',
       "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
     if (requestIsSecure(req)) res.setHeader('Strict-Transport-Security','max-age=31536000; includeSubDomains');
+    if(req.method==='POST'&&path==='/api/webhooks/line'){
+      const raw=await readLineRawBody(req);
+      return json(res,200,await LINE_INTEGRATION.webhook(raw,req.headers['x-line-signature']));
+    }
+    if(req.method==='GET'&&path==='/line/connect')return sendFile(res,'line-connect.html');
     if (req.method==='GET' && path==='/health') {
       try {
         const ready = (await db.prepare('SELECT version FROM schema_migrations WHERE version=?').get(HEALTH_SCHEMA_VERSION));
@@ -3222,7 +3119,7 @@ const server = http.createServer((req,res)=>db.withRequest(async()=>{
      if (req.method==='GET' && path==='/favicon.svg') { securityHeaders(res); res.statusCode=200; res.setHeader('Content-Type','image/svg+xml'); res.setHeader('Cache-Control','public, max-age=3600'); return res.end(readFileSync(join(__dirname,'favicon.svg'))); }
 
     if (req.method==='GET' && (path==='/login' || path==='/login.html')) {
-      const s=(await currentSession(req)); if(s) return redirect(res,MANAGER_ONLY_ROLES.has(s.role)?'/manager':'/guide');
+      const s=(await currentSession(req)); if(s) return redirect(res,url.searchParams.get('next')==='line-link'?'/line/connect':MANAGER_ONLY_ROLES.has(s.role)?'/manager':'/guide');
       return sendFile(res,'login.html');
     }
     if (req.method==='GET' && path==='/') {
@@ -5253,7 +5150,7 @@ const server = http.createServer((req,res)=>db.withRequest(async()=>{
     }
 
     if (req.method==='GET' && path==='/api/notifications') {
-      const s=(await requireAuth(req,res));if(!s)return;(await dispatchDueNoticeNotifications(s.company_id));(await dispatchDueTrainingNotifications(s.company_id));(await dispatchDueLineReminders(s.company_id));const limit=Math.min(100,Math.max(1,Number(url.searchParams.get('limit')||40))),unreadOnly=url.searchParams.get('unreadOnly')==='1';const where=['user_id=?','company_id=?'],args=[s.id,s.company_id];if(unreadOnly)where.push('read_at IS NULL');const rows=(await db.prepare(`SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY created_at DESC,id DESC LIMIT ?`).all(...args,limit));const unreadCount=Number((await db.prepare('SELECT COUNT(*) count FROM notifications WHERE user_id=? AND company_id=? AND read_at IS NULL').get(s.id,s.company_id)).count);return json(res,200,{notifications:(await mapAsync(rows, async r=>serializeNotification(r,(await userLanguage(s.id))))),unreadCount});
+      const s=(await requireAuth(req,res));if(!s)return;(await dispatchDueNoticeNotifications(s.company_id));(await dispatchDueTrainingNotifications(s.company_id));const limit=Math.min(100,Math.max(1,Number(url.searchParams.get('limit')||40))),unreadOnly=url.searchParams.get('unreadOnly')==='1';const where=['user_id=?','company_id=?'],args=[s.id,s.company_id];if(unreadOnly)where.push('read_at IS NULL');const rows=(await db.prepare(`SELECT * FROM notifications WHERE ${where.join(' AND ')} ORDER BY created_at DESC,id DESC LIMIT ?`).all(...args,limit));const unreadCount=Number((await db.prepare('SELECT COUNT(*) count FROM notifications WHERE user_id=? AND company_id=? AND read_at IS NULL').get(s.id,s.company_id)).count);return json(res,200,{notifications:(await mapAsync(rows, async r=>serializeNotification(r,(await userLanguage(s.id))))),unreadCount});
     }
     if (req.method==='GET' && path==='/api/notifications/toasts') {
       const s=(await requireAuth(req,res));if(!s)return;(await dispatchDueNoticeNotifications(s.company_id));(await dispatchDueTrainingNotifications(s.company_id));const requestedLimit=Number(url.searchParams.get('limit')||5);if(!Number.isInteger(requestedLimit)||requestedLimit<1||requestedLimit>20)return json(res,400,{error:'invalid_limit'});const rows=(await db.prepare('SELECT * FROM notifications WHERE user_id=? AND company_id=? AND shown_at IS NULL ORDER BY created_at,id LIMIT ?').all(s.id,s.company_id,requestedLimit));return json(res,200,{notifications:(await mapAsync(rows, async r=>serializeNotification(r,(await userLanguage(s.id)))))});
@@ -5266,60 +5163,21 @@ const server = http.createServer((req,res)=>db.withRequest(async()=>{
 
     // --- Part 25: LINE recipient self-service. Session-authenticated only;
     // a LINE identity never grants any application permission. ---
-    if (req.method==='GET' && path==='/api/line/me') {
-      const s=(await requireAuth(req,res));if(!s)return;
-      const link=(await lineLinkForUser(s.company_id,s.id));
-      return json(res,200,{line:linePublicConfig(LINE_CONFIG),linked:Boolean(link),
-        lineUserIdMasked:link?maskLineUserId(link.line_user_id):null,
-        preferences:link?{notifyAssignments:Boolean(Number(link.notify_assignments)),notifyNotices:Boolean(Number(link.notify_notices)),notifyRequestWindow:Boolean(Number(link.notify_request_window))}:null});
-    }
-    if (req.method==='POST' && path==='/api/line/me/link') {
-      const s=(await requireAuth(req,res));if(!s||!requireCsrf(req,res,s))return;
-      if(!LINE_CONFIG.enabled)return json(res,409,{error:'line_disabled'});
-      const b=await readJson(req),lineUserId=String(b.lineUserId||'').trim();
-      if(!isValidLineUserId(lineUserId))return json(res,400,{error:'invalid_line_user_id'});
-      (await db.exec('BEGIN IMMEDIATE'));
-      try{
-        (await db.prepare(`INSERT INTO line_recipient_links(company_id,user_id,line_user_id)
-          VALUES(?,?,?)
-          ON CONFLICT(company_id,user_id) DO UPDATE SET
-            line_user_id=excluded.line_user_id,is_active=1,unlinked_at=NULL,updated_at=CURRENT_TIMESTAMP`)
-          .run(s.company_id,s.id,lineUserId));
-        (await writeAudit(s.company_id,s.id,'line.link','line_recipient_link',s.id,null,{lineUserId:maskLineUserId(lineUserId)}));
-        (await db.exec('COMMIT'));
-        return json(res,200,{ok:true,linked:true,lineUserIdMasked:maskLineUserId(lineUserId)});
-      }catch(e){try{(await db.exec('ROLLBACK'));}catch{}throw e;}
-    }
-    if (req.method==='DELETE' && path==='/api/line/me/link') {
-      const s=(await requireAuth(req,res));if(!s||!requireCsrf(req,res,s))return;
-      const link=(await lineLinkForUser(s.company_id,s.id));
-      if(!link)return json(res,404,{error:'not_linked'});
-      (await db.exec('BEGIN IMMEDIATE'));
-      try{
-        (await db.prepare('UPDATE line_recipient_links SET is_active=0,unlinked_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(link.id));
-        (await writeAudit(s.company_id,s.id,'line.unlink','line_recipient_link',s.id,{lineUserId:maskLineUserId(link.line_user_id)},null));
-        (await db.exec('COMMIT'));
-        return json(res,200,{ok:true,linked:false});
-      }catch(e){try{(await db.exec('ROLLBACK'));}catch{}throw e;}
-    }
-    if (req.method==='PUT' && path==='/api/line/me/preferences') {
-      const s=(await requireAuth(req,res));if(!s||!requireCsrf(req,res,s))return;
-      if(!LINE_CONFIG.enabled)return json(res,409,{error:'line_disabled'});
-      const link=(await lineLinkForUser(s.company_id,s.id));
-      if(!link)return json(res,404,{error:'not_linked'});
-      const b=await readJson(req);
-      const pick=(key,column)=>Object.prototype.hasOwnProperty.call(b,key)?(b[key]===true?1:b[key]===false?0:Number(link[column])):Number(link[column]);
-      const assignments=pick('notifyAssignments','notify_assignments'),notices=pick('notifyNotices','notify_notices'),window_=pick('notifyRequestWindow','notify_request_window');
-      if([assignments,notices,window_].some(v=>v!==0&&v!==1))return json(res,400,{error:'invalid_preferences'});
-      (await db.exec('BEGIN IMMEDIATE'));
-      try{
-        (await db.prepare('UPDATE line_recipient_links SET notify_assignments=?,notify_notices=?,notify_request_window=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(assignments,notices,window_,link.id));
-        (await writeAudit(s.company_id,s.id,'line.preferences.update','line_recipient_link',s.id,
-          {notifyAssignments:Boolean(Number(link.notify_assignments)),notifyNotices:Boolean(Number(link.notify_notices)),notifyRequestWindow:Boolean(Number(link.notify_request_window))},
-          {notifyAssignments:Boolean(assignments),notifyNotices:Boolean(notices),notifyRequestWindow:Boolean(window_)}));
-        (await db.exec('COMMIT'));
-        return json(res,200,{preferences:{notifyAssignments:Boolean(assignments),notifyNotices:Boolean(notices),notifyRequestWindow:Boolean(window_)}});
-      }catch(e){try{(await db.exec('ROLLBACK'));}catch{}throw e;}
+    if(path.startsWith('/api/line/')){
+      const s=await requireAuth(req,res);if(!s)return;
+      if(req.method!=='GET'&&!requireCsrf(req,res,s))return;
+      if(path==='/api/line/me'&&req.method==='GET')return json(res,200,await LINE_INTEGRATION.status(s));
+      if(path==='/api/line/me/link'&&req.method==='POST')return json(res,410,{error:'verified_link_required'});
+      if(path==='/api/line/me/link'&&req.method==='DELETE'){
+        const result=await LINE_INTEGRATION.revoke(s);await writeAudit(s.company_id,s.id,'line.unlink','user',s.id,null,{verifiedLinkRevoked:true});return json(res,200,result);
+      }
+      if(path==='/api/line/link/start'&&req.method==='POST')return json(res,200,await LINE_INTEGRATION.start(s));
+      if(path==='/api/line/link/confirm'&&req.method==='POST')return json(res,200,await LINE_INTEGRATION.confirm(s,(await readJson(req)).linkToken));
+      if(path==='/api/line/me/preferences'&&req.method==='PUT')return json(res,200,await LINE_INTEGRATION.preferences(s,await readJson(req)));
+      const ack=path.match(/^\/api\/line\/assignments\/(\d+)$/);
+      if(ack&&req.method==='GET')return json(res,200,{assignment:await LINE_INTEGRATION.assignment(s,Number(ack[1]))});
+      if(ack&&req.method==='POST')return json(res,200,await LINE_INTEGRATION.appAcknowledge(s,Number(ack[1]),(await readJson(req)).version));
+      return json(res,404,{error:'not_found'});
     }
 
     if(req.method==='GET' && path==='/api/notices'){
@@ -6205,31 +6063,17 @@ return json(res,response.statusCode,response.body);
         WHERE company_id=? AND is_active=1 ORDER BY sort_order,key`).all(s.company_id));
       return json(res,200,{tourTypes:rows.map(r=>({id:Number(r.id),key:r.key,nameEn:r.name_en,nameJa:r.name_ja,displayColor:r.display_color}))});
     }
-    // --- Part 25: manager-only LINE administration ---
-    if (req.method==='GET' && path==='/api/admin/line/status') {
-      const s=(await requirePermission(req,res,'accounts:manage'));if(!s)return;
-      const links=(await db.prepare(`SELECT l.*,u.display_name,u.role FROM line_recipient_links l JOIN users u ON u.id=l.user_id WHERE l.company_id=? ORDER BY l.id`).all(s.company_id));
-      return json(res,200,{line:linePublicConfig(LINE_CONFIG),
-        totals:{linked:Number(links.filter(l=>Number(l.is_active)).length),
-          deliveriesSent:Number((await db.prepare("SELECT COUNT(*) c FROM line_deliveries WHERE company_id=? AND status='sent'").get(s.company_id)).c),
-          deliveriesFailed:Number((await db.prepare("SELECT COUNT(*) c FROM line_deliveries WHERE company_id=? AND status='failed'").get(s.company_id)).c)},
-        recipients:links.map(l=>({userId:Number(l.user_id),displayName:l.display_name,role:l.role,
-          lineUserIdMasked:maskLineUserId(l.line_user_id),isActive:Boolean(Number(l.is_active)),linkedAt:l.linked_at,unlinkedAt:l.unlinked_at||null,
-          preferences:{notifyAssignments:Boolean(Number(l.notify_assignments)),notifyNotices:Boolean(Number(l.notify_notices)),notifyRequestWindow:Boolean(Number(l.notify_request_window))}}))});
-    }
+    // Company and permission checks remain in the app; LINE never grants access.
     const lineAdminUnlink=path.match(/^\/api\/admin\/line\/users\/(\d+)\/link$/);
-    if (lineAdminUnlink && req.method==='DELETE') {
-      const s=(await requirePermission(req,res,'accounts:manage'));if(!s||!requireCsrf(req,res,s))return;
-      const userId=Number(lineAdminUnlink[1]);
-      const link=(await db.prepare('SELECT * FROM line_recipient_links WHERE company_id=? AND user_id=?').get(s.company_id,userId));
-      if(!link||!Number(link.is_active))return json(res,404,{error:'not_linked'});
-      (await db.exec('BEGIN IMMEDIATE'));
-      try{
-        (await db.prepare('UPDATE line_recipient_links SET is_active=0,unlinked_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(link.id));
-        (await writeAudit(s.company_id,s.id,'line.admin.unlink','line_recipient_link',Number(link.user_id),{lineUserId:maskLineUserId(link.line_user_id)},null));
-        (await db.exec('COMMIT'));
-        return json(res,200,{ok:true});
-      }catch(e){try{(await db.exec('ROLLBACK'));}catch{}throw e;}
+    if(lineAdminUnlink&&req.method==='DELETE'){
+      const s=await requirePermission(req,res,'accounts:manage');if(!s||!requireCsrf(req,res,s))return;
+      const result=await LINE_INTEGRATION.adminRevoke(s.company_id,Number(lineAdminUnlink[1]));
+      await writeAudit(s.company_id,s.id,'line.admin.unlink','user',Number(lineAdminUnlink[1]),null,{verifiedLinkRevoked:true});return json(res,200,result);
+    }
+    if(path==='/api/admin/line/status'&&req.method==='GET'){
+      const s=await requirePermission(req,res,'accounts:manage');if(!s)return;
+      const rows=await db.prepare('SELECT user_id,is_active,verified_at,revoked_at FROM line_verified_links WHERE company_id=? ORDER BY user_id').all(s.company_id);
+      return json(res,200,{recipients:rows.map(r=>({userId:Number(r.user_id),linked:Boolean(Number(r.is_active)),verifiedAt:r.verified_at,revokedAt:r.revoked_at}))});
     }
 
     if (req.method==='GET' && path==='/api/admin/bokun/status') {
@@ -6528,6 +6372,8 @@ return json(res,response.statusCode,response.body);
 
     return json(res,404,{error:'not_found'});
   } catch (e) {
+    if(String(e?.code||'').startsWith('GUIDEPAY_LINE_'))return json(res,e.status||409,{error:e.message});
+    if(e?.message==='line_payload_too_large')return json(res,413,{error:'payload_too_large'});
     if(e?.kind==='storage'){return json(res,503,{error:'file_service_unavailable'});}
     if(e?.code==='password_busy'){res.setHeader('Retry-After','1');return json(res,503,{error:'temporarily_busy'});}
     const category=errorCategory(e);
